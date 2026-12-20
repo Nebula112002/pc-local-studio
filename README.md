@@ -52,7 +52,7 @@ Higher similarity = output stays closer to your source image. Lower = more creat
 
 ### Keep face (image → image)
 
-**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the model family (SD 1.5, SDXL, or Z-Image Turbo) and, when FaceID cannot run, lists the files that family needs. FaceID cannot run on Z-Image Turbo.
+**Keep face** holds the source person while the prompt changes pose, clothing, scene, and weather. SDXL uses IP-Adapter FaceID. Z-Image Turbo uses ReActor to copy the source face onto the generated image, because FaceID cannot run on Z-Image. ComfyUI 0.49 does not ship FaceID or ReActor, so each path needs its own node pack and model files (see below). If those are missing, Local Studio says so and still generates with plain img2img. The Keep face hint names the model family and the missing files.
 
 When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. FaceID reads the original upload (not the downscaled VAE copy), uses a stronger Plus V2 weight, then runs a low-denoise detail pass. Turn Keep face off to use the old Similarity-only behavior for small edits.
 
@@ -72,7 +72,7 @@ When a Z-Image Turbo model is selected, Local Studio uses 8 steps (9 if you set 
 
 The default image model is `zImageTurboNSFW_71FP8.safetensors` when that file is visible to ComfyUI. If it is missing, Local Studio picks another Z-Image Turbo diffusion model, then the previous SDXL default.
 
-Image → Image similarity still maps to denoise for Z-Image. **Keep face / FaceID stays available for SDXL checkpoints.** FaceID cannot run on Z-Image Turbo; the Keep face status says so and generation falls back to plain img2img.
+Image → Image similarity still maps to denoise for Z-Image. **Keep face / FaceID stays available for SDXL checkpoints.** On Z-Image Turbo, Keep face runs the Z-Image img2img graph and then `ReActorFaceSwap`, using the original upload as the source face and the decoded result as the target. TextEncodeZImageOmni is not used: it is the Omni reference encoder, and Z-Image Turbo is a text-to-image checkpoint. If ReActor or `inswapper_128.onnx` is missing, the Keep face status names the file and folder, and the run is plain img2img.
 
 The SD 1.5 checkpoints `realisticVisionV60B1_v60B1VAE.safetensors` and `cyberrealistic_final.safetensors` are hidden from the image model list. The files are not deleted. SDXL checkpoints `epicrealismXL_pureFix.safetensors` and `juggernautXL_ragnarokBy.safetensors` stay selectable so Keep face still has a model.
 
@@ -148,6 +148,20 @@ Install on the PC, then restart ComfyUI:
 Downloads: [IP-Adapter FaceID](https://huggingface.co/h94/IP-Adapter-FaceID) and [CLIP-ViT-H](https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors) (rename the CLIP file as above). Keep the FaceID filenames exact so the Unified Loader can find them.
 
 If Plus V2 files are absent but `ip-adapter-faceid_sdxl.bin` and `ip-adapter-faceid_sdxl_lora.safetensors` are present, Local Studio uses base FaceID instead.
+
+### Z-Image Turbo Keep face
+
+SDXL FaceID weights do not apply to the Z-Image diffusion model. Local Studio uses the uncensored ReActor face swap after the Z-Image img2img pass. Do not install the GitHub `ComfyUI-ReActor` build; that build adds a content filter. Use the Codeberg node, which does not.
+
+1. Clone [comfyui-reactor-node](https://codeberg.org/Gourieff/comfyui-reactor-node) into `Data/Packages/ComfyUI/custom_nodes/comfyui-reactor-node` and run its install script, then restart ComfyUI.
+2. Put these files in the ComfyUI model folders:
+
+| File | Download | Folder |
+|------|----------|--------|
+| `inswapper_128.onnx` | https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx | `Data/Packages/ComfyUI/models/insightface` |
+| InsightFace `buffalo_l` | https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip | Unzip into `Data/Packages/ComfyUI/models/insightface/models/buffalo_l` |
+
+No extra face-restore model is required. Similarity still controls denoise. The swap copies the source face onto the finished image.
 
 ### SD 1.5 checkpoints such as Realistic Vision
 

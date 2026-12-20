@@ -389,8 +389,13 @@ function updateKeepFaceHint() {
     return;
   }
   if (status.available) {
-    els.keepFaceHint.textContent =
-      `On: FaceID holds the person (${archLabel}${model ? `, ${model}` : ""}). Similarity still controls how much of the original scene stays, with enough change for pose, clothes, and weather.`;
+    if (arch === "zimage") {
+      els.keepFaceHint.textContent =
+        `On: the source face is copied onto the Z-Image result${model ? ` (${model})` : ""}. Similarity still controls how much of the original scene stays.`;
+    } else {
+      els.keepFaceHint.textContent =
+        `On: FaceID holds the person (${archLabel}${model ? `, ${model}` : ""}). Similarity still controls how much of the original scene stays, with enough change for pose, clothes, and weather.`;
+    }
     return;
   }
   els.keepFaceHint.textContent = status.detail

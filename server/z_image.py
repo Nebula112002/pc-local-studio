@@ -16,10 +16,18 @@ ZIMAGE_STEPS = 8
 ZIMAGE_CFG = 1.0
 ZIMAGE_SAMPLER = "res_multistep"
 ZIMAGE_SCHEDULER = "simple"
+ZIMAGE_REACTOR_NODE = "ReActorFaceSwap"
+ZIMAGE_SWAP_MODEL = "inswapper_128.onnx"
 ZIMAGE_FACE_PRESERVE_REASON = (
-    "Keep face / FaceID cannot run on Z-Image Turbo. "
-    "FaceID needs an SDXL checkpoint such as juggernautXL_ragnarokBy.safetensors "
-    "or epicrealismXL_pureFix.safetensors. Plain img2img will run instead."
+    "Keep face on Z-Image Turbo copies the source face onto the result with ReActor. "
+    "SDXL FaceID cannot run on Z-Image. Install the uncensored ReActor node from "
+    "https://codeberg.org/Gourieff/comfyui-reactor-node and inswapper_128.onnx "
+    "(https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx) "
+    "into ComfyUI/models/insightface, plus InsightFace buffalo_l "
+    "(https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip) "
+    "unzipped into ComfyUI/models/insightface/models/buffalo_l. "
+    "Do not use the GitHub ComfyUI-ReActor build; that build adds a content filter. "
+    "Plain img2img will run until those files are installed."
 )
 
 HIDDEN_IMAGE_CHECKPOINTS = (

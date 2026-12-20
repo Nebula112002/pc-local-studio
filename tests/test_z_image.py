@@ -185,17 +185,49 @@ class ZImageWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["3"]["inputs"]["cfg"], 4.0)
 
 
+def reactor_object_info(**kwargs) -> dict:
+    info = z_image_object_info(**kwargs)
+    info["ReActorFaceSwap"] = {
+        "input": {
+            "required": {
+                "swap_model": [["inswapper_128.onnx"]],
+                "facedetection": [["retinaface_resnet50"]],
+                "face_restore_model": [["none"]],
+            }
+        }
+    }
+    return info
+
+
 class ZImageFacePreserveTests(unittest.TestCase):
-    def test_faceid_unavailable_for_z_image(self) -> None:
+    def test_missing_reactor_names_files(self) -> None:
         plan = plan_face_preserve(
             PLUS_V2_INFO,
             checkpoint=ZIMAGE_NSFW_MODEL,
             keep_face=True,
         )
         self.assertFalse(plan.available)
-        self.assertIn("cannot run on Z-Image Turbo", plan.reason)
+        self.assertEqual(plan.method, "faceswap")
+        self.assertIn("inswapper_128.onnx", plan.reason)
+        self.assertIn("models/insightface", plan.reason)
+        self.assertIn("buffalo_l", plan.reason)
         self.assertIn("Plain img2img", plan.reason)
         self.assertEqual(plan.reason, ZIMAGE_FACE_PRESERVE_REASON)
+        self.assertNotIn("IPAdapterFaceID", plan.reason)
+
+    def test_reactor_is_available_when_swap_model_is_listed(self) -> None:
+        plan = plan_face_preserve(reactor_object_info(), checkpoint=ZIMAGE_NSFW_MODEL, keep_face=True)
+        self.assertTrue(plan.available)
+        self.assertEqual(plan.method, "faceswap")
+        self.assertEqual(plan.swap_model, "inswapper_128.onnx")
+
+    def test_reactor_node_without_swap_file_is_unavailable(self) -> None:
+        info = reactor_object_info()
+        info["ReActorFaceSwap"]["input"]["required"]["swap_model"] = [[]]
+        plan = plan_face_preserve(info, checkpoint="z_image_turbo_bf16.safetensors")
+        self.assertFalse(plan.available)
+        self.assertIn("inswapper_128.onnx", plan.reason)
+        self.assertIn("models/insightface", plan.reason)
 
     def test_sdxl_keep_face_still_available(self) -> None:
         plan = plan_face_preserve(
@@ -220,13 +252,50 @@ class ZImageGenerateTests(unittest.IsolatedAsyncioTestCase):
         for sdxl in SDXL_CHECKPOINTS:
             self.assertIn(sdxl, info.models)
         self.assertFalse(info.face_preserve_by_arch["zimage"]["available"])
-        self.assertIn("Z-Image Turbo", info.face_preserve_by_arch["zimage"]["detail"])
+        self.assertIn("inswapper_128.onnx", info.face_preserve_by_arch["zimage"]["detail"])
         self.assertTrue(any("wan2.2_i2v" in name for name in info.video_models))
         for still in [*HIDDEN_SD15, *SDXL_CHECKPOINTS, ZIMAGE_NSFW_MODEL]:
             self.assertNotIn(still, info.video_models)
         self.assertEqual(info.video_models, list_video_models(info_payload))
 
-    async def test_z_image_img2img_falls_back_from_faceid(self) -> None:
+    async def test_z_image_img2img_swaps_source_face(self) -> None:
+        backend = ComfyUIBackend("http://127.0.0.1:8188")
+        info_payload = reactor_object_info()
+        backend._object_info = info_payload
+        backend._fetch_object_info = AsyncMock(return_value=info_payload)
+        captured: list[dict] = []
+
+        async def fake_run(workflow, params, expect_video=False):
+            captured.append(workflow)
+            return GenerationResult(images=["img"], seeds=[1], metadata={})
+
+        backend._run_workflow = fake_run  # type: ignore[method-assign]
+        params = GenerationParams(
+            prompt="cooking pasta, wearing green sweater, kitchen, natural light",
+            mode="img2img",
+            denoise=0.45,
+            keep_face=True,
+            model=ZIMAGE_NSFW_MODEL,
+            steps=30,
+            cfg_scale=4.0,
+        )
+        result = await backend._generate_img2img(params, "source.png", (768, 1024))
+        self.assertEqual(result.metadata["face_preserve"], "faceswap")
+        self.assertEqual(result.metadata["face_preserve_arch"], "zimage")
+        self.assertEqual(len(captured), 1)
+        workflow = captured[0]
+        self.assertEqual(workflow["4"]["class_type"], "UNETLoader")
+        self.assertEqual(workflow["3"]["inputs"]["denoise"], 0.45)
+        self.assertEqual(workflow["15"]["class_type"], "ImageScale")
+        self.assertEqual(workflow["50"]["class_type"], "ReActorFaceSwap")
+        self.assertEqual(workflow["50"]["inputs"]["source_image"], ["10", 0])
+        self.assertEqual(workflow["50"]["inputs"]["input_image"], ["8", 0])
+        self.assertEqual(workflow["50"]["inputs"]["swap_model"], "inswapper_128.onnx")
+        self.assertEqual(workflow["9"]["inputs"]["images"], ["50", 0])
+        self.assertIn("wearing green sweater", workflow["6"]["inputs"]["text"])
+        self.assertNotIn("IPAdapterFaceID", {node["class_type"] for node in workflow.values()})
+
+    async def test_z_image_img2img_reports_missing_reactor(self) -> None:
         backend = ComfyUIBackend("http://127.0.0.1:8188")
         info_payload = z_image_object_info()
         backend._object_info = info_payload
@@ -249,10 +318,11 @@ class ZImageGenerateTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await backend._generate_img2img(params, "source.png", None)
         self.assertEqual(result.metadata["face_preserve"], "unavailable")
-        self.assertIn("Z-Image Turbo", result.metadata["face_preserve_detail"])
+        self.assertIn("inswapper_128.onnx", result.metadata["face_preserve_detail"])
         self.assertEqual(len(captured), 1)
         self.assertEqual(captured[0]["4"]["class_type"], "UNETLoader")
         self.assertEqual(captured[0]["3"]["inputs"]["denoise"], 0.45)
+        self.assertNotIn("50", captured[0])
         self.assertNotIn("20", captured[0])
 
     async def test_missing_text_encoder_names_file(self) -> None:

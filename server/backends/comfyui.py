@@ -325,10 +325,12 @@ class ComfyUIBackend(BaseBackend):
         )
         try:
             result = await self._run_workflow(workflow, params)
-            result.metadata["face_preserve"] = "faceid"
+            result.metadata["face_preserve"] = plan.method if plan.method == "faceswap" else "faceid"
             result.metadata["face_preserve_preset"] = plan.preset
             result.metadata["face_preserve_denoise"] = plan.denoise
-            result.metadata["face_preserve_arch"] = "sdxl" if plan.is_sdxl else "sd15"
+            result.metadata["face_preserve_arch"] = (
+                "zimage" if plan.method == "faceswap" else ("sdxl" if plan.is_sdxl else "sd15")
+            )
             return result
         except Exception as exc:
             detail = str(exc)
@@ -352,6 +354,7 @@ class ComfyUIBackend(BaseBackend):
         params: GenerationParams,
         image_name: str,
         encode_size: tuple[int, int] | None = None,
+        faceid: FacePreservePlan | None = None,
     ) -> dict[str, Any]:
         seed = self._resolve_seed(params)
         model = self._prepare_image_params(params)
@@ -407,6 +410,26 @@ class ComfyUIBackend(BaseBackend):
                 "class_type": "CLIPTextEncode",
                 "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
             }
+        if faceid is not None and faceid.available and faceid.method == "faceswap" and faceid.swap_model:
+            workflow["50"] = {
+                "class_type": "ReActorFaceSwap",
+                "inputs": {
+                    "enabled": True,
+                    "input_image": ["8", 0],
+                    "source_image": ["10", 0],
+                    "swap_model": faceid.swap_model,
+                    "facedetection": "retinaface_resnet50",
+                    "face_restore_model": "none",
+                    "face_restore_visibility": 1.0,
+                    "codeformer_weight": 0.5,
+                    "detect_gender_input": "no",
+                    "detect_gender_source": "no",
+                    "input_faces_index": "0",
+                    "source_faces_index": "0",
+                    "console_log_level": 1,
+                },
+            }
+            workflow["9"]["inputs"]["images"] = ["50", 0]
         return workflow
 
     def _build_img2img_workflow(
@@ -418,7 +441,12 @@ class ComfyUIBackend(BaseBackend):
     ) -> dict[str, Any]:
         model = params.model or self._default_checkpoint()
         if is_z_image_name(model):
-            return self._build_z_image_img2img_workflow(params, image_name, encode_size=encode_size)
+            return self._build_z_image_img2img_workflow(
+                params,
+                image_name,
+                encode_size=encode_size,
+                faceid=faceid,
+            )
         seed = self._resolve_seed(params)
         pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
