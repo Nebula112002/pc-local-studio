@@ -121,6 +121,7 @@ class GenerateRequest(BaseModel):
     denoise: float = Field(default=0.55, ge=0.0, le=1.0)
     init_image: str | None = None
     keep_face: bool = True
+    nsfw: bool = False
     frames: int = Field(default=25, ge=8, le=120)
     fps: int = Field(default=8, ge=1, le=60)
     video_model: str | None = None
@@ -449,6 +450,9 @@ async def backend_info() -> dict[str, Any]:
             "default_model": info.default_model,
             "model_arch": info.model_arch,
             "face_preserve_by_arch": info.face_preserve_by_arch,
+            "nsfw_lora_available": info.nsfw_lora_available,
+            "nsfw_lora_detail": info.nsfw_lora_detail,
+            "nsfw_lora_name": info.nsfw_lora_name,
             "comfyui_status": comfyui["status"],
             "comfyui_message": comfyui["message"],
         }

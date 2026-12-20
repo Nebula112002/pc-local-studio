@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.checkpoint_arch import detect_checkpoint_arch, looks_like_sdxl
-from server.z_image import ZIMAGE_FACE_PRESERVE_REASON, is_z_image_name
+from server.z_image import (
+    ZIMAGE_FACE_PRESERVE_REASON,
+    ZIMAGE_REACTOR_NODE,
+    ZIMAGE_SWAP_MODEL,
+    is_z_image_name,
+)
 
 # FaceID holds identity, so img2img can rewrite pose, clothes, scene, and weather.
 FACE_PRESERVE_MIN_DENOISE = 0.82
@@ -60,13 +65,18 @@ class FacePreservePlan:
     weight_faceidv2: float = 1.2
     lora_strength: float = 0.6
     provider: str = "CPU"
+    method: str = "faceid"
+    swap_model: str | None = None
 
 
 def combo_values(info: dict[str, Any] | None, node: str, field: str) -> list[str]:
     if not info:
         return []
     node_info = info.get(node, {}).get("input", {}).get("required", {})
-    values = node_info.get(field, [[]])[0]
+    raw = node_info.get(field, [[]])
+    values = raw[0] if isinstance(raw, list) and raw else raw
+    if isinstance(values, list) and values and isinstance(values[0], list):
+        values = values[0]
     return [str(item) for item in values] if isinstance(values, list) else []
 
 
@@ -118,6 +128,52 @@ def _plus_v2_plan(is_sdxl: bool, denoise: float) -> FacePreservePlan:
     )
 
 
+def _z_image_swap_model(object_info: dict[str, Any] | None) -> str | None:
+    names = combo_values(object_info, ZIMAGE_REACTOR_NODE, "swap_model")
+    for name in names:
+        if name.replace("\\", "/").split("/")[-1].lower() == ZIMAGE_SWAP_MODEL:
+            return name
+    for name in names:
+        lowered = name.lower()
+        if "inswapper" in lowered and lowered.endswith(".onnx"):
+            return name
+    return None
+
+
+def plan_z_image_face_preserve(object_info: dict[str, Any] | None) -> FacePreservePlan:
+    """Z-Image Turbo has no FaceID adapter. Keep face uses an uncensored ReActor swap."""
+    if not object_info or ZIMAGE_REACTOR_NODE not in object_info:
+        return FacePreservePlan(
+            available=False,
+            is_sdxl=False,
+            method="faceswap",
+            reason=ZIMAGE_FACE_PRESERVE_REASON,
+        )
+    swap_model = _z_image_swap_model(object_info)
+    if not swap_model:
+        return FacePreservePlan(
+            available=False,
+            is_sdxl=False,
+            method="faceswap",
+            reason=(
+                "Keep face on Z-Image Turbo needs inswapper_128.onnx in ComfyUI/models/insightface. "
+                "Download https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx "
+                "and InsightFace buffalo_l from "
+                "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip "
+                "into ComfyUI/models/insightface/models/buffalo_l. "
+                "Plain img2img will run until that file is installed."
+            ),
+        )
+    return FacePreservePlan(
+        available=True,
+        preset="REACTOR",
+        is_sdxl=False,
+        method="faceswap",
+        swap_model=swap_model,
+        reason="ReActor copies the source face onto the Z-Image result.",
+    )
+
+
 def plan_face_preserve(
     object_info: dict[str, Any] | None,
     *,
@@ -129,11 +185,7 @@ def plan_face_preserve(
     if not keep_face:
         return FacePreservePlan(available=False, reason="Face preservation is off.")
     if is_z_image_name(checkpoint):
-        return FacePreservePlan(
-            available=False,
-            is_sdxl=False,
-            reason=ZIMAGE_FACE_PRESERVE_REASON,
-        )
+        return plan_z_image_face_preserve(object_info)
     if not _faceid_nodes_present(object_info):
         return FacePreservePlan(
             available=False,

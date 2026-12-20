@@ -5,6 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 ZIMAGE_NSFW_MODEL = "zImageTurboNSFW_71FP8.safetensors"
+ZIMAGE_NSFW_LORA = "NSFW_master_ZIT_000017532.safetensors"
+ZIMAGE_NSFW_LORA_FOLDER = "loras"
+ZIMAGE_NSFW_LORA_STRENGTH = 0.8
+ZIMAGE_NSFW_LORA_MISSING = (
+    "NSFW is on, but NSFW_master_ZIT_000017532.safetensors was not found in the LoRA folder "
+    "(loras, or Stability Matrix Data/Models/Lora). Generation continues without that LoRA."
+)
 ZIMAGE_TEXT_ENCODER = "qwen_3_4b.safetensors"
 ZIMAGE_TEXT_ENCODER_FOLDER = "text_encoders"
 ZIMAGE_VAE = "ae.safetensors"
@@ -16,10 +23,18 @@ ZIMAGE_STEPS = 8
 ZIMAGE_CFG = 1.0
 ZIMAGE_SAMPLER = "res_multistep"
 ZIMAGE_SCHEDULER = "simple"
+ZIMAGE_REACTOR_NODE = "ReActorFaceSwap"
+ZIMAGE_SWAP_MODEL = "inswapper_128.onnx"
 ZIMAGE_FACE_PRESERVE_REASON = (
-    "Keep face / FaceID cannot run on Z-Image Turbo. "
-    "FaceID needs an SDXL checkpoint such as juggernautXL_ragnarokBy.safetensors "
-    "or epicrealismXL_pureFix.safetensors. Plain img2img will run instead."
+    "Keep face on Z-Image Turbo copies the source face onto the result with ReActor. "
+    "SDXL FaceID cannot run on Z-Image. Install the uncensored ReActor node from "
+    "https://codeberg.org/Gourieff/comfyui-reactor-node and inswapper_128.onnx "
+    "(https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx) "
+    "into ComfyUI/models/insightface, plus InsightFace buffalo_l "
+    "(https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip) "
+    "unzipped into ComfyUI/models/insightface/models/buffalo_l. "
+    "Do not use the GitHub ComfyUI-ReActor build; that build adds a content filter. "
+    "Plain img2img will run until those files are installed."
 )
 
 HIDDEN_IMAGE_CHECKPOINTS = (
@@ -131,6 +146,34 @@ def resolve_z_image_text_encoder(info: dict[str, Any] | None) -> str:
     if picked:
         return picked
     raise RuntimeError(missing_file_error(ZIMAGE_TEXT_ENCODER, ZIMAGE_TEXT_ENCODER_FOLDER))
+
+
+def _combo_names(info: dict[str, Any] | None, node: str, field: str) -> list[str]:
+    if not info:
+        return []
+    node_info = info.get(node, {}).get("input", {}).get("required", {})
+    raw = node_info.get(field, [[]])
+    values = raw[0] if isinstance(raw, list) and raw else raw
+    if isinstance(values, list) and values and isinstance(values[0], list):
+        values = values[0]
+    if isinstance(raw, list) and len(raw) > 1 and isinstance(raw[1], dict) and isinstance(raw[1].get("options"), list):
+        values = raw[1]["options"]
+    return [str(item) for item in values] if isinstance(values, list) else []
+
+
+def list_z_image_loras(info: dict[str, Any] | None) -> list[str]:
+    names = _combo_names(info, "LoraLoaderModelOnly", "lora_name")
+    if not names:
+        names = _combo_names(info, "LoraLoader", "lora_name")
+    return names
+
+
+def resolve_z_image_nsfw_lora(info: dict[str, Any] | None) -> str | None:
+    wanted = ZIMAGE_NSFW_LORA.lower()
+    for name in list_z_image_loras(info):
+        if _basename(name).lower() == wanted:
+            return name
+    return None
 
 
 def resolve_z_image_vae(info: dict[str, Any] | None) -> str:

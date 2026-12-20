@@ -33,11 +33,14 @@ from server.wan_video import (
 )
 from server.z_image import (
     ZIMAGE_FACE_PRESERVE_REASON,
+    ZIMAGE_NSFW_LORA_MISSING,
+    ZIMAGE_NSFW_LORA_STRENGTH,
     apply_z_image_sampling,
     is_z_image_name,
     list_image_models,
     preferred_image_model,
     resolve_z_image_clip_type,
+    resolve_z_image_nsfw_lora,
     resolve_z_image_text_encoder,
     resolve_z_image_vae,
     z_image_weight_dtype,
@@ -100,6 +103,7 @@ class ComfyUIBackend(BaseBackend):
         sdxl_plan = plan_face_preserve(info, checkpoint="sdxl.safetensors", keep_face=True)
         sd15_plan = plan_face_preserve(info, checkpoint="sd15.safetensors", keep_face=True)
         zimage_plan = plan_face_preserve(info, checkpoint="z_image_turbo_bf16.safetensors", keep_face=True)
+        nsfw_lora_name = resolve_z_image_nsfw_lora(info)
 
         return BackendInfo(
             name="ComfyUI",
@@ -119,6 +123,9 @@ class ComfyUIBackend(BaseBackend):
                 "sd15": {"available": sd15_plan.available, "detail": sd15_plan.reason},
                 "zimage": {"available": zimage_plan.available, "detail": zimage_plan.reason or ZIMAGE_FACE_PRESERVE_REASON},
             },
+            nsfw_lora_available=bool(nsfw_lora_name),
+            nsfw_lora_detail="" if nsfw_lora_name else ZIMAGE_NSFW_LORA_MISSING,
+            nsfw_lora_name=nsfw_lora_name,
         )
 
     async def generate(self, params: GenerationParams) -> GenerationResult:
@@ -126,7 +133,9 @@ class ComfyUIBackend(BaseBackend):
 
         if params.mode == "txt2img":
             self._prepare_image_params(params)
-            return await self._run_workflow(self._build_txt2img_workflow(params), params)
+            result = await self._run_workflow(self._build_txt2img_workflow(params), params)
+            self._attach_nsfw_metadata(result, params)
+            return result
         if params.mode == "img2img":
             if not params.init_image:
                 raise ValueError("Image-to-image requires a source image.")
@@ -134,7 +143,9 @@ class ComfyUIBackend(BaseBackend):
             raw = decode_image_b64(prepared)
             encode_size = img2img_encode_size(raw, params.width, params.height)
             uploaded = await self._upload_image(prepared)
-            return await self._generate_img2img(params, uploaded, encode_size)
+            result = await self._generate_img2img(params, uploaded, encode_size)
+            self._attach_nsfw_metadata(result, params)
+            return result
         if params.mode in ("img2video", "txt2video"):
             return await self._generate_video(params)
 
@@ -195,7 +206,65 @@ class ComfyUIBackend(BaseBackend):
             resolve_z_image_clip_type(info),
         )
 
-    def _z_image_model_nodes(self, unet_name: str) -> tuple[dict[str, Any], list[str | int]]:
+    def _z_image_lora_loader(self) -> str | None:
+        info = self._object_info or {}
+        if "LoraLoaderModelOnly" in info:
+            return "LoraLoaderModelOnly"
+        if "LoraLoader" in info:
+            return "LoraLoader"
+        return None
+
+    def _nsfw_lora_status(self, params: GenerationParams) -> dict[str, Any]:
+        model = params.model or self._default_checkpoint()
+        if not params.nsfw:
+            return {"nsfw_lora": "off"}
+        if params.mode in ("txt2video", "img2video") or not is_z_image_name(model):
+            return {
+                "nsfw_lora": "inactive",
+                "nsfw_lora_detail": (
+                    "NSFW LoRA applies only when the selected image model is Z-Image. "
+                    "Generation continued without it."
+                ),
+            }
+        lora_name = resolve_z_image_nsfw_lora(self._object_info)
+        if not lora_name or not self._z_image_lora_loader():
+            return {"nsfw_lora": "missing", "nsfw_lora_detail": ZIMAGE_NSFW_LORA_MISSING}
+        return {
+            "nsfw_lora": "on",
+            "nsfw_lora_name": lora_name,
+            "nsfw_lora_strength": ZIMAGE_NSFW_LORA_STRENGTH,
+        }
+
+    def _attach_nsfw_metadata(self, result: GenerationResult, params: GenerationParams) -> None:
+        result.metadata.update(self._nsfw_lora_status(params))
+
+    def _apply_z_image_nsfw_lora(
+        self,
+        nodes: dict[str, Any],
+        params: GenerationParams,
+    ) -> list[str | int]:
+        model_ref: list[str | int] = ["4", 0]
+        status = self._nsfw_lora_status(params)
+        if status.get("nsfw_lora") != "on":
+            return model_ref
+        loader = self._z_image_lora_loader()
+        lora_name = status["nsfw_lora_name"]
+        inputs: dict[str, Any] = {
+            "model": ["4", 0],
+            "lora_name": lora_name,
+            "strength_model": ZIMAGE_NSFW_LORA_STRENGTH,
+        }
+        if loader == "LoraLoader":
+            inputs["clip"] = ["40", 0]
+            inputs["strength_clip"] = 0.0
+        nodes["43"] = {"class_type": loader, "inputs": inputs}
+        return ["43", 0]
+
+    def _z_image_model_nodes(
+        self,
+        unet_name: str,
+        params: GenerationParams,
+    ) -> tuple[dict[str, Any], list[str | int]]:
         clip_name, vae_name, clip_type = self._z_image_support()
         nodes: dict[str, Any] = {
             "4": {
@@ -208,11 +277,11 @@ class ComfyUIBackend(BaseBackend):
             },
             "41": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
         }
-        model_ref: list[str | int] = ["4", 0]
+        model_ref = self._apply_z_image_nsfw_lora(nodes, params)
         if not self._object_info or "ModelSamplingAuraFlow" in self._object_info:
             nodes["42"] = {
                 "class_type": "ModelSamplingAuraFlow",
-                "inputs": {"model": ["4", 0], "shift": 3.0},
+                "inputs": {"model": model_ref, "shift": 3.0},
             }
             model_ref = ["42", 0]
         return nodes, model_ref
@@ -220,7 +289,7 @@ class ComfyUIBackend(BaseBackend):
     def _build_z_image_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
         seed = self._resolve_seed(params)
         model = self._prepare_image_params(params)
-        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model, params)
         latent_node = "EmptySD3LatentImage"
         if self._object_info and "EmptySD3LatentImage" not in self._object_info:
             latent_node = "EmptyLatentImage"
@@ -325,10 +394,12 @@ class ComfyUIBackend(BaseBackend):
         )
         try:
             result = await self._run_workflow(workflow, params)
-            result.metadata["face_preserve"] = "faceid"
+            result.metadata["face_preserve"] = plan.method if plan.method == "faceswap" else "faceid"
             result.metadata["face_preserve_preset"] = plan.preset
             result.metadata["face_preserve_denoise"] = plan.denoise
-            result.metadata["face_preserve_arch"] = "sdxl" if plan.is_sdxl else "sd15"
+            result.metadata["face_preserve_arch"] = (
+                "zimage" if plan.method == "faceswap" else ("sdxl" if plan.is_sdxl else "sd15")
+            )
             return result
         except Exception as exc:
             detail = str(exc)
@@ -352,10 +423,11 @@ class ComfyUIBackend(BaseBackend):
         params: GenerationParams,
         image_name: str,
         encode_size: tuple[int, int] | None = None,
+        faceid: FacePreservePlan | None = None,
     ) -> dict[str, Any]:
         seed = self._resolve_seed(params)
         model = self._prepare_image_params(params)
-        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model, params)
         pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
             **sampling_model_nodes,
@@ -407,6 +479,26 @@ class ComfyUIBackend(BaseBackend):
                 "class_type": "CLIPTextEncode",
                 "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
             }
+        if faceid is not None and faceid.available and faceid.method == "faceswap" and faceid.swap_model:
+            workflow["50"] = {
+                "class_type": "ReActorFaceSwap",
+                "inputs": {
+                    "enabled": True,
+                    "input_image": ["8", 0],
+                    "source_image": ["10", 0],
+                    "swap_model": faceid.swap_model,
+                    "facedetection": "retinaface_resnet50",
+                    "face_restore_model": "none",
+                    "face_restore_visibility": 1.0,
+                    "codeformer_weight": 0.5,
+                    "detect_gender_input": "no",
+                    "detect_gender_source": "no",
+                    "input_faces_index": "0",
+                    "source_faces_index": "0",
+                    "console_log_level": 1,
+                },
+            }
+            workflow["9"]["inputs"]["images"] = ["50", 0]
         return workflow
 
     def _build_img2img_workflow(
@@ -418,7 +510,12 @@ class ComfyUIBackend(BaseBackend):
     ) -> dict[str, Any]:
         model = params.model or self._default_checkpoint()
         if is_z_image_name(model):
-            return self._build_z_image_img2img_workflow(params, image_name, encode_size=encode_size)
+            return self._build_z_image_img2img_workflow(
+                params,
+                image_name,
+                encode_size=encode_size,
+                faceid=faceid,
+            )
         seed = self._resolve_seed(params)
         pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
