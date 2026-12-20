@@ -18,6 +18,8 @@ const state = {
   mode: "txt2img",
   sourceImageB64: null,
   applied: null,
+  zImageSamplingActive: false,
+  checkpointSampling: { steps: 28, cfg_scale: 7, sampler: "euler", scheduler: "normal" },
 };
 
 const els = {
@@ -279,9 +281,14 @@ async function restoreAppliedSettings() {
   if (!saved) saved = loadAppliedLocal();
   if (saved) {
     writeSidebarSettings(saved);
+    if (els.modelSelect.value && state.backend?.models && !state.backend.models.includes(els.modelSelect.value)) {
+      els.modelSelect.value = "";
+    }
+    applyZImageSamplingSettings();
     state.applied = readSidebarSettings();
     persistAppliedLocal(state.applied);
   } else {
+    applyZImageSamplingSettings();
     state.applied = readSidebarSettings();
   }
   updateApplyDirty();
@@ -303,10 +310,53 @@ function selectedCheckpointArch() {
   const model = selectedCheckpointName();
   if (model && state.backend?.model_arch?.[model]) return state.backend.model_arch[model];
   const lowered = model.toLowerCase();
+  if (/(z[_-]?image|zimage)/.test(lowered)) return "zimage";
   if (/(sd15|sd[_-]?1[._-]?5|v1-5|realisticvision|realistic[_-]?vision)/.test(lowered) && !/xl/.test(lowered)) {
     return "sd15";
   }
   return "sdxl";
+}
+
+function isZImageSelected() {
+  return selectedCheckpointArch() === "zimage";
+}
+
+function currentSamplingSnapshot() {
+  return {
+    steps: Number(els.steps.value) || 28,
+    cfg_scale: Number(els.cfgScale.value) || 7,
+    sampler: els.samplerSelect?.value || "euler",
+    scheduler: els.schedulerSelect?.value || "normal",
+  };
+}
+
+function looksLikeZImageSampling(snapshot) {
+  const steps = Number(snapshot.steps);
+  return steps >= 8 && steps <= 9 && Number(snapshot.cfg_scale) === 1;
+}
+
+function applyZImageSamplingSettings() {
+  if (isZImageSelected()) {
+    if (!state.zImageSamplingActive) {
+      const current = currentSamplingSnapshot();
+      if (!looksLikeZImageSampling(current)) state.checkpointSampling = current;
+      state.zImageSamplingActive = true;
+    }
+    const steps = Number(els.steps.value) || 8;
+    if (steps < 8 || steps > 9) els.steps.value = 8;
+    els.cfgScale.value = 1;
+    setSelectValue(els.samplerSelect, "res_multistep");
+    setSelectValue(els.schedulerSelect, "simple");
+    return;
+  }
+  if (state.zImageSamplingActive) {
+    const saved = state.checkpointSampling || { steps: 28, cfg_scale: 7, sampler: "euler", scheduler: "normal" };
+    els.steps.value = saved.steps;
+    els.cfgScale.value = saved.cfg_scale;
+    setSelectValue(els.samplerSelect, saved.sampler);
+    setSelectValue(els.schedulerSelect, saved.scheduler);
+    state.zImageSamplingActive = false;
+  }
 }
 
 function facePreserveStatus() {
@@ -326,7 +376,8 @@ function updateKeepFaceHint() {
     return;
   }
   const status = facePreserveStatus();
-  const archLabel = selectedCheckpointArch() === "sd15" ? "SD 1.5" : "SDXL";
+  const arch = selectedCheckpointArch();
+  const archLabel = arch === "zimage" ? "Z-Image Turbo" : arch === "sd15" ? "SD 1.5" : "SDXL";
   const model = selectedCheckpointName();
   if (!els.keepFace?.checked) {
     els.keepFaceHint.textContent = "Off: img2img uses Similarity only, same as before.";
@@ -761,7 +812,11 @@ async function refreshBackend() {
     fillSelect(els.samplerSelect, info.samplers, ["euler", "dpmpp_2m", "ddim"]);
     fillSelect(els.schedulerSelect, info.schedulers, ["normal", "karras"]);
     writeSidebarSettings(draft);
+    if (els.modelSelect.value && !(info.models || []).includes(els.modelSelect.value)) {
+      els.modelSelect.value = "";
+    }
     state.backend = info;
+    applyZImageSamplingSettings();
     applyCapabilityHints();
     updateKeepFaceHint();
     updateSimilarityLabel();
@@ -771,6 +826,7 @@ async function refreshBackend() {
 }
 
 els.modelSelect?.addEventListener("change", () => {
+  applyZImageSamplingSettings();
   updateKeepFaceHint();
   updateSimilarityLabel();
   updateApplyDirty();

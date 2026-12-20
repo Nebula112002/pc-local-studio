@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.checkpoint_arch import detect_checkpoint_arch, looks_like_sdxl
+from server.z_image import ZIMAGE_FACE_PRESERVE_REASON, is_z_image_name
 
 # FaceID holds identity, so img2img can rewrite pose, clothes, scene, and weather.
 FACE_PRESERVE_MIN_DENOISE = 0.82
@@ -127,6 +128,12 @@ def plan_face_preserve(
     """Return a FaceID plan, or an unavailable plan that keeps vanilla img2img."""
     if not keep_face:
         return FacePreservePlan(available=False, reason="Face preservation is off.")
+    if is_z_image_name(checkpoint):
+        return FacePreservePlan(
+            available=False,
+            is_sdxl=False,
+            reason=ZIMAGE_FACE_PRESERVE_REASON,
+        )
     if not _faceid_nodes_present(object_info):
         return FacePreservePlan(
             available=False,
@@ -188,4 +195,7 @@ def plan_face_preserve(
 
 
 def architecture_label(checkpoint: str | None) -> str:
-    return "SDXL" if detect_checkpoint_arch(checkpoint) == "sdxl" else "SD 1.5"
+    arch = detect_checkpoint_arch(checkpoint)
+    if arch == "zimage":
+        return "Z-Image Turbo"
+    return "SDXL" if arch == "sdxl" else "SD 1.5"

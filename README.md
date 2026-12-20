@@ -41,7 +41,7 @@ The UI auto-detects which backend is running. Use **Settings** to force a specif
 
 | Mode | Backend | What it does |
 |------|---------|--------------|
-| **Text → Image** | ComfyUI or Forge | Standard prompt-to-image |
+| **Text → Image** | ComfyUI or Forge | Standard prompt-to-image. ComfyUI lists Z-Image Turbo diffusion models plus SDXL checkpoints |
 | **Image → Image** | ComfyUI or Forge | Upload a source image; use **Similarity** to control how much stays the same |
 | **Text → Video** | ComfyUI + Wan 2.2 (or SVD) | Generates a clip from your prompt with Wan 2.2 T2V |
 | **Image → Video** | ComfyUI + Wan 2.2 (or SVD) | Animates your uploaded image with Wan 2.2 I2V |
@@ -52,7 +52,7 @@ Higher similarity = output stays closer to your source image. Lower = more creat
 
 ### Keep face (image → image)
 
-**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the checkpoint family (SD 1.5 or SDXL) and, when FaceID cannot run, lists the files that family needs.
+**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the model family (SD 1.5, SDXL, or Z-Image Turbo) and, when FaceID cannot run, lists the files that family needs. FaceID cannot run on Z-Image Turbo.
 
 When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. FaceID reads the original upload (not the downscaled VAE copy), uses a stronger Plus V2 weight, then runs a low-denoise detail pass. Turn Keep face off to use the old Similarity-only behavior for small edits.
 
@@ -62,7 +62,19 @@ Image → Image has optional **Outfit**, **Action**, and **Scene** fields. They 
 
 `action, wearing outfit, scene, prompt`
 
-Leave any field blank to skip it. The prompt box still works on its own.
+Leave any field blank to skip it. The prompt box still works on its own. These fields are composed for Z-Image Turbo img2img as well as SDXL.
+
+### Z-Image Turbo
+
+Z-Image Turbo is a diffusion model, not an SDXL checkpoint. Local Studio loads it with ComfyUI `UNETLoader`, the Qwen3 4B text encoder `qwen_3_4b.safetensors` through `CLIPLoader` type `lumina2`, and the Flux/Z-Image VAE `ae.safetensors`. The official graph also uses `ModelSamplingAuraFlow` shift 3, `EmptySD3LatentImage`, and `ConditioningZeroOut` for the unused negative conditioning.
+
+When a Z-Image Turbo model is selected, Local Studio uses 8 steps (9 if you set 9), CFG 1, sampler `res_multistep`, and scheduler `simple`. SDXL defaults such as 30 steps and CFG 4 are not applied to Z-Image.
+
+The default image model is `zImageTurboNSFW_71FP8.safetensors` when that file is visible to ComfyUI. If it is missing, Local Studio picks another Z-Image Turbo diffusion model, then the previous SDXL default.
+
+Image → Image similarity still maps to denoise for Z-Image. **Keep face / FaceID stays available for SDXL checkpoints.** FaceID cannot run on Z-Image Turbo; the Keep face status says so and generation falls back to plain img2img.
+
+The SD 1.5 checkpoints `realisticVisionV60B1_v60B1VAE.safetensors` and `cyberrealistic_final.safetensors` are hidden from the image model list. The files are not deleted. SDXL checkpoints `epicrealismXL_pureFix.safetensors` and `juggernautXL_ragnarokBy.safetensors` stay selectable so Keep face still has a model.
 
 ### Video setup (Stability Matrix)
 
@@ -100,7 +112,7 @@ On a 12 GB GPU the Wan workflow keeps the text encoder on CPU, uses the 4-step L
 
 - Python 3.10+
 - A local Stable Diffusion install (ComfyUI or A1111/Forge)
-- A checkpoint model in your backend's `models` folder
+- A checkpoint model, or a Z-Image Turbo diffusion model plus `qwen_3_4b.safetensors` and `ae.safetensors`
 
 ## Folder layout
 

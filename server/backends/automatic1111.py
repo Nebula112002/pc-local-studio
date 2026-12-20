@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from server.z_image import is_hidden_image_checkpoint
+
 from .base import BackendInfo, BaseBackend, GenerationParams, GenerationResult
 
 
@@ -25,7 +27,12 @@ class Automatic1111Backend(BaseBackend):
         async with httpx.AsyncClient(timeout=30.0) as client:
             models_resp = await client.get(f"{self.base_url}/sdapi/v1/sd-models")
             if models_resp.status_code == 200:
-                models = [m.get("title", m.get("model_name", "")) for m in models_resp.json()]
+                models = [
+                    title
+                    for m in models_resp.json()
+                    if (title := m.get("title", m.get("model_name", "")))
+                    and not is_hidden_image_checkpoint(title)
+                ]
 
             samplers_resp = await client.get(f"{self.base_url}/sdapi/v1/samplers")
             if samplers_resp.status_code == 200:

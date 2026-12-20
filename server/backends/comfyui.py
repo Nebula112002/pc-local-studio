@@ -31,6 +31,17 @@ from server.wan_video import (
     wan_length,
     wan_sampler_settings,
 )
+from server.z_image import (
+    ZIMAGE_FACE_PRESERVE_REASON,
+    apply_z_image_sampling,
+    is_z_image_name,
+    list_image_models,
+    preferred_image_model,
+    resolve_z_image_clip_type,
+    resolve_z_image_text_encoder,
+    resolve_z_image_vae,
+    z_image_weight_dtype,
+)
 
 from .base import BackendInfo, BaseBackend, GenerationParams, GenerationResult
 
@@ -71,11 +82,7 @@ class ComfyUIBackend(BaseBackend):
         # Refresh so newly installed Wan/SVD files appear without restarting Local Studio.
         self._object_info = None
         info = await self._fetch_object_info()
-        models = [
-            model
-            for model in self._list_from_object_info(info, "CheckpointLoaderSimple", "ckpt_name")
-            if not self._is_video_checkpoint_name(model)
-        ]
+        models = list_image_models(info)
         samplers = self._list_from_object_info(info, "KSampler", "sampler_name")
         schedulers = self._list_from_object_info(info, "KSampler", "scheduler")
         if not schedulers:
@@ -92,6 +99,7 @@ class ComfyUIBackend(BaseBackend):
         face_plan = plan_face_preserve(info, checkpoint=default_model, keep_face=True)
         sdxl_plan = plan_face_preserve(info, checkpoint="sdxl.safetensors", keep_face=True)
         sd15_plan = plan_face_preserve(info, checkpoint="sd15.safetensors", keep_face=True)
+        zimage_plan = plan_face_preserve(info, checkpoint="z_image_turbo_bf16.safetensors", keep_face=True)
 
         return BackendInfo(
             name="ComfyUI",
@@ -109,6 +117,7 @@ class ComfyUIBackend(BaseBackend):
             face_preserve_by_arch={
                 "sdxl": {"available": sdxl_plan.available, "detail": sdxl_plan.reason},
                 "sd15": {"available": sd15_plan.available, "detail": sd15_plan.reason},
+                "zimage": {"available": zimage_plan.available, "detail": zimage_plan.reason or ZIMAGE_FACE_PRESERVE_REASON},
             },
         )
 
@@ -116,6 +125,7 @@ class ComfyUIBackend(BaseBackend):
         info = await self.get_info()
 
         if params.mode == "txt2img":
+            self._prepare_image_params(params)
             return await self._run_workflow(self._build_txt2img_workflow(params), params)
         if params.mode == "img2img":
             if not params.init_image:
@@ -167,9 +177,92 @@ class ComfyUIBackend(BaseBackend):
             if node_id in workflow:
                 workflow[node_id]["inputs"]["clip"] = [skip_node, 0]
 
-    def _build_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
+    def _resolved_image_model(self, params: GenerationParams) -> str:
+        return params.model or self._default_checkpoint()
+
+    def _prepare_image_params(self, params: GenerationParams) -> str:
+        model = self._resolved_image_model(params)
+        params.model = model
+        if is_z_image_name(model):
+            apply_z_image_sampling(params)
+        return model
+
+    def _z_image_support(self) -> tuple[str, str, str]:
+        info = self._object_info or {}
+        return (
+            resolve_z_image_text_encoder(info),
+            resolve_z_image_vae(info),
+            resolve_z_image_clip_type(info),
+        )
+
+    def _z_image_model_nodes(self, unet_name: str) -> tuple[dict[str, Any], list[str | int]]:
+        clip_name, vae_name, clip_type = self._z_image_support()
+        nodes: dict[str, Any] = {
+            "4": {
+                "class_type": "UNETLoader",
+                "inputs": {"unet_name": unet_name, "weight_dtype": z_image_weight_dtype(unet_name)},
+            },
+            "40": {
+                "class_type": "CLIPLoader",
+                "inputs": {"clip_name": clip_name, "type": clip_type, "device": "default"},
+            },
+            "41": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        }
+        model_ref: list[str | int] = ["4", 0]
+        if not self._object_info or "ModelSamplingAuraFlow" in self._object_info:
+            nodes["42"] = {
+                "class_type": "ModelSamplingAuraFlow",
+                "inputs": {"model": ["4", 0], "shift": 3.0},
+            }
+            model_ref = ["42", 0]
+        return nodes, model_ref
+
+    def _build_z_image_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
         seed = self._resolve_seed(params)
+        model = self._prepare_image_params(params)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        latent_node = "EmptySD3LatentImage"
+        if self._object_info and "EmptySD3LatentImage" not in self._object_info:
+            latent_node = "EmptyLatentImage"
+        workflow: dict[str, Any] = {
+            **sampling_model_nodes,
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": params.steps,
+                    "cfg": params.cfg_scale,
+                    "sampler_name": params.sampler or "res_multistep",
+                    "scheduler": params.scheduler or "simple",
+                    "denoise": 1.0,
+                    "model": model_ref,
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "latent_image": ["5", 0],
+                },
+            },
+            "5": {
+                "class_type": latent_node,
+                "inputs": {"width": params.width, "height": params.height, "batch_size": params.batch_size},
+            },
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": params.prompt, "clip": ["40", 0]}},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["41", 0]}},
+            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
+        }
+        if not self._object_info or "ConditioningZeroOut" in self._object_info:
+            workflow["7"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}}
+        else:
+            workflow["7"] = {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
+            }
+        return workflow
+
+    def _build_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
         model = params.model or self._default_checkpoint()
+        if is_z_image_name(model):
+            return self._build_z_image_txt2img_workflow(params)
+        seed = self._resolve_seed(params)
         workflow: dict[str, Any] = {
             "3": {
                 "class_type": "KSampler",
@@ -208,6 +301,8 @@ class ComfyUIBackend(BaseBackend):
         # Refresh so newly installed FaceID nodes/models are picked up without restarting Local Studio.
         self._object_info = None
         object_info = await self._fetch_object_info()
+        self._object_info = object_info
+        self._prepare_image_params(params)
         checkpoint = params.model or self._default_checkpoint()
         plan = plan_face_preserve(
             object_info,
@@ -252,6 +347,68 @@ class ComfyUIBackend(BaseBackend):
             result.metadata["face_preserve_detail"] = detail
             return result
 
+    def _build_z_image_img2img_workflow(
+        self,
+        params: GenerationParams,
+        image_name: str,
+        encode_size: tuple[int, int] | None = None,
+    ) -> dict[str, Any]:
+        seed = self._resolve_seed(params)
+        model = self._prepare_image_params(params)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        pixel_source: list[str | int] = ["10", 0]
+        workflow: dict[str, Any] = {
+            **sampling_model_nodes,
+            "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        }
+        if encode_size is not None:
+            enc_w, enc_h = encode_size
+            workflow["15"] = {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": ["10", 0],
+                    "upscale_method": "lanczos",
+                    "width": enc_w,
+                    "height": enc_h,
+                    "crop": "disabled",
+                },
+            }
+            pixel_source = ["15", 0]
+        workflow["11"] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": pixel_source, "vae": ["41", 0]},
+        }
+        workflow.update(
+            {
+                "3": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "seed": seed,
+                        "steps": params.steps,
+                        "cfg": params.cfg_scale,
+                        "sampler_name": params.sampler or "res_multistep",
+                        "scheduler": params.scheduler or "simple",
+                        "denoise": params.denoise,
+                        "model": model_ref,
+                        "positive": ["6", 0],
+                        "negative": ["7", 0],
+                        "latent_image": ["11", 0],
+                    },
+                },
+                "6": {"class_type": "CLIPTextEncode", "inputs": {"text": params.prompt, "clip": ["40", 0]}},
+                "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["41", 0]}},
+                "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
+            }
+        )
+        if not self._object_info or "ConditioningZeroOut" in self._object_info:
+            workflow["7"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}}
+        else:
+            workflow["7"] = {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
+            }
+        return workflow
+
     def _build_img2img_workflow(
         self,
         params: GenerationParams,
@@ -259,8 +416,10 @@ class ComfyUIBackend(BaseBackend):
         encode_size: tuple[int, int] | None = None,
         faceid: FacePreservePlan | None = None,
     ) -> dict[str, Any]:
-        seed = self._resolve_seed(params)
         model = params.model or self._default_checkpoint()
+        if is_z_image_name(model):
+            return self._build_z_image_img2img_workflow(params, image_name, encode_size=encode_size)
+        seed = self._resolve_seed(params)
         pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
             "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
@@ -450,23 +609,11 @@ class ComfyUIBackend(BaseBackend):
         return workflow
 
     def _preferred_checkpoint(self, models: list[str]) -> str | None:
-        if not models:
-            return None
-        preferred = ("realisticvision", "juggernaut", "epicrealism", "realism")
-        for needle in preferred:
-            for model in models:
-                if needle in model.lower():
-                    return model
-        return models[0]
+        return preferred_image_model(models)
 
     def _default_checkpoint(self) -> str:
         if self._object_info:
-            models = [
-                model
-                for model in self._list_from_object_info(self._object_info, "CheckpointLoaderSimple", "ckpt_name")
-                if not self._is_video_checkpoint_name(model)
-            ]
-            chosen = self._preferred_checkpoint(models)
+            chosen = self._preferred_checkpoint(list_image_models(self._object_info))
             if chosen:
                 return chosen
         return "v1-5-pruned-emaonly.safetensors"
