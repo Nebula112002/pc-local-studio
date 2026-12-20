@@ -25,6 +25,8 @@ class GenerationParams:
     # 0 = keep original, 1 = full redraw (img2img / img2video motion)
     denoise: float = 0.55
     init_image: str | None = None
+    # img2img: keep the source person's face while the prompt changes the rest
+    keep_face: bool = True
     frames: int = 25
     fps: int = 8
     video_model: str | None = None
@@ -49,6 +51,8 @@ class BackendInfo:
     schedulers: list[str] = field(default_factory=list)
     video_models: list[str] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=lambda: ["txt2img"])
+    face_preserve_available: bool = False
+    face_preserve_detail: str = ""
 
 
 class BaseBackend(ABC):

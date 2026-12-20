@@ -116,6 +116,7 @@ class GenerateRequest(BaseModel):
     clip_skip: int = 1
     denoise: float = Field(default=0.55, ge=0.0, le=1.0)
     init_image: str | None = None
+    keep_face: bool = True
     frames: int = Field(default=25, ge=8, le=120)
     fps: int = Field(default=8, ge=1, le=60)
     video_model: str | None = None
@@ -439,6 +440,8 @@ async def backend_info() -> dict[str, Any]:
             "schedulers": info.schedulers,
             "video_models": info.video_models,
             "capabilities": info.capabilities,
+            "face_preserve_available": info.face_preserve_available,
+            "face_preserve_detail": info.face_preserve_detail,
             "comfyui_status": comfyui["status"],
             "comfyui_message": comfyui["message"],
         }
