@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import struct
+
+
 def round_down_to_multiple_of_8(value: int) -> int:
     return max(8, (int(value) // 8) * 8)
 
@@ -38,22 +40,59 @@ def compute_img2img_encode_dimensions(
     return enc_w, enc_h
 
 
-def read_image_dimensions(image_bytes: bytes) -> tuple[int, int]:
-    """Read width and height from PNG or JPEG bytes."""
-    if len(image_bytes) >= 24 and image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
-        width, height = struct.unpack(">II", image_bytes[16:24])
-        return int(width), int(height)
+def read_image_dimensions(image_bytes: bytes) -> tuple[int, int] | None:
+    """Read width and height from common image headers.
 
-    if len(image_bytes) >= 2 and image_bytes[:2] == b"\xff\xd8":
-        return _jpeg_dimensions(image_bytes)
+    Returns None when the format is unsupported or the header is unreadable.
+    Callers must treat None as "size unknown" and leave the upload unchanged.
+    """
+    try:
+        if len(image_bytes) >= 24 and image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+            width, height = struct.unpack(">II", image_bytes[16:24])
+            if width > 0 and height > 0:
+                return int(width), int(height)
+            return None
 
-    if len(image_bytes) >= 30 and image_bytes[0:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
-        return _webp_dimensions(image_bytes)
+        if len(image_bytes) >= 2 and image_bytes[:2] == b"\xff\xd8":
+            return _jpeg_dimensions(image_bytes)
 
-    raise ValueError("Unsupported or corrupt image; expected PNG, JPEG, or WebP.")
+        if len(image_bytes) >= 30 and image_bytes[0:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+            return _webp_dimensions(image_bytes)
+
+        if len(image_bytes) >= 10 and image_bytes[:6] in (b"GIF87a", b"GIF89a"):
+            width, height = struct.unpack("<HH", image_bytes[6:10])
+            if width > 0 and height > 0:
+                return int(width), int(height)
+            return None
+
+        if len(image_bytes) >= 26 and image_bytes[:2] == b"BM":
+            width, height = struct.unpack("<ii", image_bytes[18:26])
+            width, height = abs(int(width)), abs(int(height))
+            if width > 0 and height > 0:
+                return width, height
+            return None
+    except (ValueError, struct.error, IndexError):
+        return None
+
+    return None
 
 
-def _jpeg_dimensions(data: bytes) -> tuple[int, int]:
+def img2img_encode_size(
+    image_bytes: bytes,
+    target_width: int,
+    target_height: int,
+) -> tuple[int, int] | None:
+    """Return ImageScale size, or None to keep LoadImage → VAEEncode unchanged."""
+    dims = read_image_dimensions(image_bytes)
+    if dims is None:
+        return None
+    try:
+        return compute_img2img_encode_dimensions(dims[0], dims[1], target_width, target_height)
+    except ValueError:
+        return None
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
     index = 2
     length = len(data)
     while index < length:
@@ -91,12 +130,14 @@ def _jpeg_dimensions(data: bytes) -> tuple[int, int]:
             if index + 7 > length:
                 break
             height, width = struct.unpack(">HH", data[index + 3 : index + 7])
-            return int(width), int(height)
+            if width > 0 and height > 0:
+                return int(width), int(height)
+            return None
         index += segment_length
-    raise ValueError("Could not read JPEG dimensions.")
+    return None
 
 
-def _webp_dimensions(data: bytes) -> tuple[int, int]:
+def _webp_dimensions(data: bytes) -> tuple[int, int] | None:
     offset = 12
     length = len(data)
     while offset + 8 <= length:
@@ -117,4 +158,4 @@ def _webp_dimensions(data: bytes) -> tuple[int, int]:
             height = 1 + struct.unpack("<I", data[chunk_start + 7 : chunk_start + 10] + b"\x00")[0]
             return width, height
         offset = chunk_end
-    raise ValueError("Could not read WebP dimensions.")
+    return None

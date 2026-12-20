@@ -10,11 +10,9 @@ from typing import Any
 import httpx
 import websockets
 
-from server.img2img_scale import (
-    compute_img2img_encode_dimensions,
-    read_image_dimensions,
-)
+from server.img2img_scale import img2img_encode_size
 from server.progress import progress_state
+from server.source_image import decode_image_b64, prepare_source_image_b64
 
 from .base import BackendInfo, BaseBackend, GenerationParams, GenerationResult
 
@@ -87,12 +85,10 @@ class ComfyUIBackend(BaseBackend):
         if params.mode == "img2img":
             if not params.init_image:
                 raise ValueError("Image-to-image requires a source image.")
-            raw = base64.b64decode(params.init_image)
-            source_w, source_h = read_image_dimensions(raw)
-            encode_size = compute_img2img_encode_dimensions(
-                source_w, source_h, params.width, params.height
-            )
-            uploaded = await self._upload_image(params.init_image)
+            prepared = prepare_source_image_b64(params.init_image)
+            raw = decode_image_b64(prepared)
+            encode_size = img2img_encode_size(raw, params.width, params.height)
+            uploaded = await self._upload_image(prepared)
             return await self._run_workflow(
                 self._build_img2img_workflow(params, uploaded, encode_size=encode_size),
                 params,
@@ -105,7 +101,8 @@ class ComfyUIBackend(BaseBackend):
                     "Image-to-video needs ComfyUI with SVD nodes. "
                     "Install an SVD checkpoint (e.g. svd_xt) via Stability Matrix."
                 )
-            uploaded = await self._upload_image(params.init_image)
+            prepared = prepare_source_image_b64(params.init_image)
+            uploaded = await self._upload_image(prepared)
             return await self._run_workflow(self._build_svd_workflow(params, uploaded), params, expect_video=True)
         if params.mode == "txt2video":
             if "txt2video" not in info.capabilities:

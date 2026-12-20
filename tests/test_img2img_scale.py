@@ -3,6 +3,7 @@ import unittest
 
 from server.img2img_scale import (
     compute_img2img_encode_dimensions,
+    img2img_encode_size,
     read_image_dimensions,
     round_down_to_multiple_of_8,
 )
@@ -47,6 +48,10 @@ class Img2ImgScaleLogicTests(unittest.TestCase):
     def test_read_png_dimensions(self) -> None:
         data = _minimal_png(4284, 5712)
         self.assertEqual(read_image_dimensions(data), (4284, 5712))
+
+    def test_unreadable_image_does_not_raise(self) -> None:
+        self.assertIsNone(read_image_dimensions(b"not a supported image"))
+        self.assertIsNone(img2img_encode_size(b"not a supported image", 1024, 1024))
 
 
 class Img2ImgWorkflowDownscaleTests(unittest.TestCase):
