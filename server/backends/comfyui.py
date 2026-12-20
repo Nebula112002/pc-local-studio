@@ -10,6 +10,10 @@ from typing import Any
 import httpx
 import websockets
 
+from server.img2img_scale import (
+    compute_img2img_encode_dimensions,
+    read_image_dimensions,
+)
 from server.progress import progress_state
 
 from .base import BackendInfo, BaseBackend, GenerationParams, GenerationResult
@@ -83,8 +87,16 @@ class ComfyUIBackend(BaseBackend):
         if params.mode == "img2img":
             if not params.init_image:
                 raise ValueError("Image-to-image requires a source image.")
+            raw = base64.b64decode(params.init_image)
+            source_w, source_h = read_image_dimensions(raw)
+            encode_size = compute_img2img_encode_dimensions(
+                source_w, source_h, params.width, params.height
+            )
             uploaded = await self._upload_image(params.init_image)
-            return await self._run_workflow(self._build_img2img_workflow(params, uploaded), params)
+            return await self._run_workflow(
+                self._build_img2img_workflow(params, uploaded, encode_size=encode_size),
+                params,
+            )
         if params.mode == "img2video":
             if not params.init_image:
                 raise ValueError("Image-to-video requires a source image.")
@@ -177,12 +189,37 @@ class ComfyUIBackend(BaseBackend):
         self._apply_clip_skip(workflow, params)
         return workflow
 
-    def _build_img2img_workflow(self, params: GenerationParams, image_name: str) -> dict[str, Any]:
+    def _build_img2img_workflow(
+        self,
+        params: GenerationParams,
+        image_name: str,
+        encode_size: tuple[int, int] | None = None,
+    ) -> dict[str, Any]:
         seed = self._resolve_seed(params)
         model = params.model or self._default_checkpoint()
+        pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
             "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
-            "11": {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}},
+        }
+        if encode_size is not None:
+            enc_w, enc_h = encode_size
+            workflow["15"] = {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": ["10", 0],
+                    "upscale_method": "lanczos",
+                    "width": enc_w,
+                    "height": enc_h,
+                    "crop": "disabled",
+                },
+            }
+            pixel_source = ["15", 0]
+        workflow["11"] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": pixel_source, "vae": ["4", 2]},
+        }
+        workflow.update(
+            {
             "3": {
                 "class_type": "KSampler",
                 "inputs": {
@@ -203,7 +240,8 @@ class ComfyUIBackend(BaseBackend):
             "7": {"class_type": "CLIPTextEncode", "inputs": {"text": params.negative_prompt, "clip": ["4", 1]}},
             "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
             "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
-        }
+            }
+        )
         self._apply_clip_skip(workflow, params)
         return workflow
 

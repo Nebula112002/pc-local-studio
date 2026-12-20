@@ -43,10 +43,11 @@ class ComfyUIWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["6"]["inputs"]["clip"], ["4", 1])
 
     def test_img2img_uses_sampler(self) -> None:
-        workflow = self.backend._build_img2img_workflow(_params(), "source.png")
+        workflow = self.backend._build_img2img_workflow(_params(), "source.png", encode_size=None)
         self.assertEqual(workflow["3"]["inputs"]["sampler_name"], "dpmpp_2m")
         self.assertEqual(workflow["3"]["inputs"]["scheduler"], "karras")
         self.assertEqual(workflow["12"]["inputs"]["stop_at_clip_layer"], -2)
+        self.assertEqual(workflow["11"]["inputs"]["pixels"], ["10", 0])
 
     def test_reported_seed_matches_ksampler(self) -> None:
         workflow = self.backend._build_txt2img_workflow(_params(seed=-1))
