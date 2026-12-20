@@ -431,9 +431,13 @@ const ProfileManager = {
     refInput?.addEventListener("change", async () => {
       const file = refInput.files?.[0];
       if (!file) return;
-      const b64 = await readFileAsB64(file);
-      this._refB64 = b64;
-      this.showRefPreview(b64);
+      try {
+        const b64 = await loadSourceFile(file);
+        this._refB64 = b64;
+        this.showRefPreview(b64);
+      } catch (err) {
+        Toast.error(err.message || "Could not read reference image");
+      }
     });
     document.getElementById("clearProfileRefBtn")?.addEventListener("click", () => {
       this._refB64 = null;

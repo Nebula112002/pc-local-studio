@@ -32,6 +32,7 @@ from server.profile_assets import (
     save_thumbnail,
 )
 from server.profile_templates import get_template, list_templates
+from server.source_image import prepare_source_image_b64
 from server.generation_defaults import (
     GenerationDefaults,
     generation_defaults_exist,
@@ -451,6 +452,16 @@ async def backend_info() -> dict[str, Any]:
         }
 
 
+@app.post("/api/prepare-source-image")
+async def prepare_source_image(body: ImageUpload) -> dict[str, str]:
+    """Convert HEIC/HEIF to PNG on this machine so the UI and ComfyUI can load it."""
+    try:
+        prepared = prepare_source_image_b64(body.image)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"image": prepared}
+
+
 @app.post("/api/generate")
 async def generate_once(request: GenerateRequest) -> dict[str, Any]:
     params = GenerationParams(**request.model_dump(exclude={"profile_id", "profile_name"}))
@@ -589,7 +600,10 @@ async def profiles_duplicate(profile_id: str) -> dict[str, Any]:
 async def profiles_set_reference(profile_id: str, body: ImageUpload) -> dict[str, str]:
     if not get_profile(profile_id):
         raise HTTPException(status_code=404, detail="Profile not found")
-    save_reference(profile_id, body.image)
+    try:
+        save_reference(profile_id, prepare_source_image_b64(body.image))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"status": "saved"}
 
 

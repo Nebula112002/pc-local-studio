@@ -655,6 +655,40 @@ async function refreshBackend() {
   }
 }
 
+function isAcceptedSourceFile(file) {
+  if (!file) return false;
+  const type = (file.type || "").toLowerCase();
+  if (type.startsWith("image/")) return true;
+  // Windows often reports an empty MIME type for .heic / .heif drops.
+  const name = (file.name || "").toLowerCase();
+  return name.endsWith(".heic") || name.endsWith(".heif") || name.endsWith(".hif");
+}
+
+function sourceLooksLikeHeic(file, b64) {
+  const type = (file?.type || "").toLowerCase();
+  const name = (file?.name || "").toLowerCase();
+  if (type === "image/heic" || type === "image/heif" || name.endsWith(".heic") || name.endsWith(".heif") || name.endsWith(".hif")) {
+    return true;
+  }
+  try {
+    const head = atob((b64 || "").slice(0, 48));
+    return head.slice(4, 8) === "ftyp";
+  } catch {
+    return false;
+  }
+}
+
+async function prepareSourceImage(file, b64) {
+  if (!sourceLooksLikeHeic(file, b64)) return b64;
+  const result = await API.post("/api/prepare-source-image", { image: b64 });
+  return result.image;
+}
+
+async function loadSourceFile(file) {
+  const b64 = await readFileAsB64(file);
+  return prepareSourceImage(file, b64);
+}
+
 function readFileAsB64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -918,7 +952,13 @@ function bindSourceImage() {
   });
   els.sourceImageInput.addEventListener("change", async () => {
     const file = els.sourceImageInput.files?.[0];
-    if (file) setSourceImage(await readFileAsB64(file));
+    if (file) {
+      try {
+        setSourceImage(await loadSourceFile(file));
+      } catch (err) {
+        Toast.error(err.message || "Could not read source image");
+      }
+    }
   });
   els.dropzone.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -929,8 +969,12 @@ function bindSourceImage() {
     e.preventDefault();
     els.dropzone.classList.remove("dragover");
     const file = e.dataTransfer.files?.[0];
-    if (file?.type.startsWith("image/")) {
-      setSourceImage(await readFileAsB64(file));
+    if (isAcceptedSourceFile(file)) {
+      try {
+        setSourceImage(await loadSourceFile(file));
+      } catch (err) {
+        Toast.error(err.message || "Could not read source image");
+      }
     }
   });
 }

@@ -94,6 +94,10 @@ class Automatic1111Backend(BaseBackend):
         if not params.init_image:
             raise ValueError("Image-to-image requires a source image.")
 
+        from server.source_image import prepare_source_image_b64
+
+        params.init_image = prepare_source_image_b64(params.init_image)
+
         seed = params.seed if params.seed >= 0 else random.randint(0, 2**32 - 1)
 
         if params.model:
