@@ -156,7 +156,11 @@ function readSidebarSettings() {
 function writeSidebarSettings(settings) {
   if (!settings) return;
   if ("model" in settings) setSelectValue(els.modelSelect, settings.model || "");
-  if ("video_model" in settings) setSelectValue(els.videoModelSelect, settings.video_model || "");
+  if ("video_model" in settings) {
+    const requested = settings.video_model || "";
+    const allowed = [...(els.videoModelSelect?.options || [])].map((opt) => opt.value);
+    setSelectValue(els.videoModelSelect, !requested || allowed.includes(requested) ? requested : "");
+  }
   if (settings.sampler) setSelectValue(els.samplerSelect, settings.sampler);
   if (settings.scheduler) setSelectValue(els.schedulerSelect, settings.scheduler);
   if (settings.width) els.width.value = settings.width;
@@ -425,7 +429,7 @@ function applyCapabilityHints() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     const supported = caps.includes(tab.dataset.mode);
     tab.classList.toggle("disabled", !supported);
-    tab.title = supported ? "" : "Requires ComfyUI with SVD for video modes";
+    tab.title = supported ? "" : "Requires ComfyUI with Wan 2.2 or SVD for video modes";
   });
 }
 
@@ -497,7 +501,7 @@ function validateRequest() {
   }
   if ((state.mode === "txt2video" || state.mode === "img2video") && state.backend) {
     if (!state.backend.capabilities?.includes(state.mode)) {
-      Toast.error("Video modes need ComfyUI with an SVD model (e.g. svd_xt).");
+      Toast.error("Video modes need ComfyUI with Wan 2.2 or an SVD model.");
       return false;
     }
   }
@@ -750,6 +754,9 @@ async function refreshBackend() {
     fillSelect(els.videoModelSelect, ["", ...(info.video_models || [])]);
     if (els.videoModelSelect.querySelector("option")) {
       els.videoModelSelect.querySelector("option").textContent = "(auto)";
+    }
+    if (els.videoModelSelect.value && !(info.video_models || []).includes(els.videoModelSelect.value)) {
+      els.videoModelSelect.value = "";
     }
     fillSelect(els.samplerSelect, info.samplers, ["euler", "dpmpp_2m", "ddim"]);
     fillSelect(els.schedulerSelect, info.schedulers, ["normal", "karras"]);
@@ -1106,7 +1113,7 @@ function bindEvents() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       if (tab.classList.contains("disabled")) {
-        Toast.warn("This mode needs ComfyUI with an SVD video model.");
+        Toast.warn("This mode needs ComfyUI with Wan 2.2 or an SVD video model.");
         return;
       }
       setMode(tab.dataset.mode);
