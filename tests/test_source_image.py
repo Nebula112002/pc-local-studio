@@ -1,4 +1,5 @@
 import base64
+import shutil
 import struct
 import unittest
 import zlib
@@ -6,6 +7,7 @@ from pathlib import Path
 
 from server.img2img_scale import img2img_encode_size, read_image_dimensions
 from server.source_image import (
+    _convert_with_ffmpeg,
     convert_heic_to_png,
     heic_decoder_available,
     is_heic,
@@ -112,6 +114,23 @@ class HeicConversionTests(unittest.TestCase):
         png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
         b64 = base64.b64encode(png).decode("ascii")
         self.assertEqual(prepare_source_image_b64(b64), b64)
+
+    def test_ffmpeg_counts_as_available_decoder(self) -> None:
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        self.assertTrue(heic_decoder_available())
+
+    def test_ffmpeg_failure_records_stderr(self) -> None:
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        errors: list[str] = []
+        # Not a HEIC file; ffmpeg should fail and the error list should keep stderr.
+        result = _convert_with_ffmpeg(b"not-a-heic", errors)
+        if result is not None:
+            self.skipTest("this ffmpeg accepted non-HEIC bytes")
+        self.assertTrue(errors)
+        self.assertTrue(errors[0].startswith("ffmpeg:"))
+        self.assertGreater(len(errors[0]), len("ffmpeg: "))
 
     @unittest.skipUnless(heic_decoder_available(), "no local HEIC decoder")
     def test_plain_heic_converts_to_png(self) -> None:

@@ -67,9 +67,19 @@ def convert_heic_to_png(image_bytes: bytes) -> bytes:
 
     # Prefer decoders already on the machine. No network conversion.
     converters = (
-        (_convert_with_windows_wic, _convert_with_heif_convert, _convert_with_pillow_heif)
+        (
+            _convert_with_windows_wic,
+            _convert_with_ffmpeg,
+            _convert_with_heif_convert,
+            _convert_with_pillow_heif,
+        )
         if sys.platform == "win32"
-        else (_convert_with_heif_convert, _convert_with_pillow_heif, _convert_with_windows_wic)
+        else (
+            _convert_with_heif_convert,
+            _convert_with_pillow_heif,
+            _convert_with_ffmpeg,
+            _convert_with_windows_wic,
+        )
     )
     for convert in converters:
         png = convert(image_bytes, errors)
@@ -79,8 +89,8 @@ def convert_heic_to_png(image_bytes: bytes) -> bytes:
     detail = "; ".join(errors) if errors else "no local HEIC decoder available"
     raise RuntimeError(
         "Could not convert HEIC/HEIF source image to PNG on this PC. "
-        "On Windows, HEIF Image Extensions (and the HEVC codec for iPhone photos) "
-        "must be installed so Local Studio can decode the photo locally. "
+        "Install a local decoder: ffmpeg on PATH, or on Windows the HEVC Video "
+        "Extensions codec (HEIF Image Extensions alone cannot decode iPhone HEVC photos). "
         f"Details: {detail}"
     )
 
@@ -103,6 +113,48 @@ def _convert_with_pillow_heif(image_bytes: bytes, errors: list[str]) -> bytes | 
             return out.getvalue()
     except Exception as exc:  # noqa: BLE001 — try the next decoder
         errors.append(f"pillow-heif: {exc}")
+        return None
+
+
+def _convert_with_ffmpeg(image_bytes: bytes, errors: list[str]) -> bytes | None:
+    tool = shutil.which("ffmpeg")
+    if not tool:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="local_studio_heic_") as tmp:
+            src = Path(tmp) / "source.heic"
+            dst = Path(tmp) / "converted.png"
+            src.write_bytes(image_bytes)
+            # Default autorotation stays on so the display-matrix rotation is applied.
+            completed = subprocess.run(
+                [
+                    tool,
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(src),
+                    "-frames:v",
+                    "1",
+                    "-update",
+                    "1",
+                    str(dst),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            stderr = (completed.stderr or completed.stdout or "").strip()
+            if completed.returncode != 0 or not dst.exists():
+                errors.append("ffmpeg: " + (stderr or f"exit {completed.returncode}"))
+                return None
+            png = dst.read_bytes()
+            if png[:8] != b"\x89PNG\r\n\x1a\n":
+                errors.append("ffmpeg: output was not PNG" + (f" ({stderr})" if stderr else ""))
+                return None
+            return png
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"ffmpeg: {exc}")
         return None
 
 
@@ -278,7 +330,7 @@ def _convert_with_windows_wic(image_bytes: bytes, errors: list[str]) -> bytes | 
 
 
 def heic_decoder_available() -> bool:
-    if shutil.which("heif-convert"):
+    if shutil.which("ffmpeg") or shutil.which("heif-convert"):
         return True
     try:
         import pillow_heif  # noqa: F401
