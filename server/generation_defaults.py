@@ -28,6 +28,7 @@ class GenerationDefaults(BaseModel):
     fps: int = 8
     motion_bucket_id: int = 127
     similarity: int = 45
+    keep_face: bool = True
 
 
 def load_generation_defaults() -> GenerationDefaults:

@@ -50,6 +50,12 @@ The UI auto-detects which backend is running. Use **Settings** to force a specif
 
 Higher similarity = output stays closer to your source image. Lower = more creative change. This maps to denoising strength under the hood.
 
+### Keep face (image → image)
+
+**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates.
+
+When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. Turn Keep face off to use the old Similarity-only behavior for small edits.
+
 ### Video setup (Stability Matrix)
 
 1. Launch **ComfyUI** (not Forge) for video modes
@@ -91,6 +97,29 @@ Local-Studio/
   output/                 # saved images (created on first run)
   profiles.json           # character profiles (created on first use)
 ```
+
+## FaceID install (ComfyUI + Stability Matrix)
+
+ComfyUI **0.49.0** includes CLIP Vision, unCLIP, and experimental PhotoMaker nodes. It does **not** include IP-Adapter, FaceID, InstantID, PuLID, or ReActor. PhotoMaker still needs a PhotoMaker model and a `photomaker` trigger word, and it is weaker for photoreal identity. InstantID locks pose with face keypoints, which fights clothing/pose/scene changes. Local Studio therefore uses **IP-Adapter FaceID Plus V2** for SDXL.
+
+Install on the PC, then restart ComfyUI:
+
+1. Custom nodes: clone [ComfyUI_IPAdapter_plus](https://github.com/cubiq/ComfyUI_IPAdapter_plus) into  
+   `Data/Packages/ComfyUI/custom_nodes/ComfyUI_IPAdapter_plus`
+2. In the ComfyUI Python environment, install InsightFace:  
+   `insightface` and `onnxruntime` (or `onnxruntime-gpu`)
+3. Put these files in the Stability Matrix shared folders (ComfyUI Configuration sharing maps them automatically):
+
+| File | Stability Matrix folder | Direct ComfyUI folder if sharing is off |
+|------|-------------------------|------------------------------------------|
+| `ip-adapter-faceid-plusv2_sdxl.bin` | `Data/Models/IpAdapter` | `Data/Packages/ComfyUI/models/ipadapter` |
+| `ip-adapter-faceid-plusv2_sdxl_lora.safetensors` | `Data/Models/Lora` | `Data/Packages/ComfyUI/models/loras` |
+| `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` | `Data/Models/ClipVision` | `Data/Packages/ComfyUI/models/clip_vision` |
+| InsightFace `buffalo_l` | not a shared Stability Matrix category | `Data/Packages/ComfyUI/models/insightface/models/buffalo_l` |
+
+Downloads: [IP-Adapter FaceID](https://huggingface.co/h94/IP-Adapter-FaceID) and [CLIP-ViT-H](https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors) (rename the CLIP file as above). Keep the FaceID filenames exact so the Unified Loader can find them.
+
+If Plus V2 files are absent but `ip-adapter-faceid_sdxl.bin` and `ip-adapter-faceid_sdxl_lora.safetensors` are present, Local Studio uses base FaceID instead.
 
 ## Stability Matrix tips
 

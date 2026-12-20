@@ -36,6 +36,9 @@ const els = {
   similaritySection: $("similaritySection"),
   similarity: $("similarity"),
   similarityLabel: $("similarityLabel"),
+  keepFace: $("keepFace"),
+  keepFaceField: $("keepFaceField"),
+  keepFaceHint: $("keepFaceHint"),
   videoSection: $("videoSection"),
   frames: $("frames"),
   fps: $("fps"),
@@ -142,6 +145,7 @@ function readSidebarSettings() {
     fps: Number(els.fps.value) || 8,
     motion_bucket_id: Number(els.motionBucket.value) || 127,
     similarity: Number(els.similarity.value) || 45,
+    keep_face: !!els.keepFace?.checked,
   };
 }
 
@@ -173,6 +177,10 @@ function writeSidebarSettings(settings) {
   if (settings.similarity != null) {
     els.similarity.value = settings.similarity;
     updateSimilarityLabel();
+  }
+  if ("keep_face" in settings && els.keepFace) {
+    els.keepFace.checked = !!settings.keep_face;
+    updateKeepFaceHint();
   }
   syncSizeChips();
 }
@@ -275,10 +283,40 @@ function similarityToDenoise(similarity) {
   return Math.max(0.02, 1 - similarity / 100);
 }
 
+function keepFaceActive() {
+  return state.mode === "img2img" && !!els.keepFace?.checked;
+}
+
+function updateKeepFaceHint() {
+  if (!els.keepFaceHint) return;
+  if (state.mode !== "img2img") {
+    els.keepFaceHint.textContent = "";
+    return;
+  }
+  const available = !!state.backend?.face_preserve_available;
+  if (!els.keepFace?.checked) {
+    els.keepFaceHint.textContent = "Off: img2img uses Similarity only, same as before.";
+    return;
+  }
+  if (available) {
+    els.keepFaceHint.textContent =
+      "On: FaceID holds the person. Similarity still controls how much of the original scene stays, with enough change for pose, clothes, and weather.";
+    return;
+  }
+  const detail = state.backend?.face_preserve_detail;
+  els.keepFaceHint.textContent = detail
+    || "FaceID is not installed in ComfyUI yet. Generation still runs with the current img2img path.";
+}
+
 function updateSimilarityLabel() {
   const value = Number(els.similarity.value);
   let text = "moderate change";
-  if (value >= 75) text = "keep most of the original";
+  if (keepFaceActive() && state.backend?.face_preserve_available) {
+    if (value >= 75) text = "keep more of the original scene, face locked";
+    else if (value >= 50) text = "change the scene, keep the face";
+    else if (value >= 25) text = "rewrite pose and scene, keep the face";
+    else text = "heavy rework, keep the face";
+  } else if (value >= 75) text = "keep most of the original";
   else if (value >= 50) text = "balanced change";
   else if (value >= 25) text = "significant change";
   else text = "heavy rework";
@@ -305,6 +343,10 @@ function setMode(mode) {
 
   els.sourceImageSection.hidden = !needsImage;
   els.similaritySection.hidden = !needsSimilarity;
+  if (els.keepFaceField) els.keepFaceField.hidden = mode !== "img2img";
+  if (els.keepFaceHint) els.keepFaceHint.hidden = mode !== "img2img";
+  updateKeepFaceHint();
+  updateSimilarityLabel();
   els.videoSection.hidden = !isVideo;
   els.videoModelField.classList.toggle("hidden", !isVideo);
   els.checkpointField.classList.toggle("hidden", isVideo && mode === "img2video");
@@ -372,6 +414,7 @@ function getPayload() {
     clip_skip: Number(gen.clip_skip) || 1,
     denoise: similarityToDenoise(Number(gen.similarity)),
     init_image: state.sourceImageB64,
+    keep_face: state.mode === "img2img" ? !!els.keepFace?.checked : false,
     frames: Number(gen.frames),
     fps: Number(gen.fps),
     video_model: gen.video_model || null,
@@ -650,6 +693,8 @@ async function refreshBackend() {
     writeSidebarSettings(draft);
     state.backend = info;
     applyCapabilityHints();
+    updateKeepFaceHint();
+    updateSimilarityLabel();
   } catch {
     setStatus(false, "Studio offline");
   }
@@ -836,7 +881,12 @@ async function generateOnce() {
       mode: payload.mode,
       filenames: result.metadata?.files || [],
     });
-    Toast.success(`${result.videos?.length ? "Video" : "Image"} generated`);
+    const faceStatus = result.metadata?.face_preserve;
+    if (faceStatus === "fallback" || faceStatus === "unavailable") {
+      Toast.warn("Generated with standard img2img. Face preservation was unavailable.");
+    } else {
+      Toast.success(`${result.videos?.length ? "Video" : "Image"} generated`);
+    }
     HistoryPanel.load();
     if (!els.lockSeed.checked) {
       els.seed.value = -1;
@@ -991,6 +1041,11 @@ function bindEvents() {
   });
 
   els.similarity.addEventListener("input", () => {
+    updateSimilarityLabel();
+    updateApplyDirty();
+  });
+  els.keepFace?.addEventListener("change", () => {
+    updateKeepFaceHint();
     updateSimilarityLabel();
     updateApplyDirty();
   });

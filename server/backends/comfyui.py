@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import websockets
 
+from server.face_preserve import FacePreservePlan, plan_face_preserve
 from server.img2img_scale import img2img_encode_size
 from server.progress import progress_state
 from server.source_image import decode_image_b64, prepare_source_image_b64
@@ -66,6 +67,8 @@ class ComfyUIBackend(BaseBackend):
         if "SVD_img2vid_Conditioning" in info:
             capabilities.extend(["img2video", "txt2video"])
 
+        face_plan = plan_face_preserve(info, checkpoint=None, keep_face=True)
+
         return BackendInfo(
             name="ComfyUI",
             backend_type="comfyui",
@@ -75,6 +78,8 @@ class ComfyUIBackend(BaseBackend):
             schedulers=schedulers,
             video_models=video_models,
             capabilities=capabilities,
+            face_preserve_available=face_plan.available,
+            face_preserve_detail=face_plan.reason,
         )
 
     async def generate(self, params: GenerationParams) -> GenerationResult:
@@ -89,10 +94,7 @@ class ComfyUIBackend(BaseBackend):
             raw = decode_image_b64(prepared)
             encode_size = img2img_encode_size(raw, params.width, params.height)
             uploaded = await self._upload_image(prepared)
-            return await self._run_workflow(
-                self._build_img2img_workflow(params, uploaded, encode_size=encode_size),
-                params,
-            )
+            return await self._generate_img2img(params, uploaded, encode_size)
         if params.mode == "img2video":
             if not params.init_image:
                 raise ValueError("Image-to-video requires a source image.")
@@ -186,11 +188,57 @@ class ComfyUIBackend(BaseBackend):
         self._apply_clip_skip(workflow, params)
         return workflow
 
+    async def _generate_img2img(
+        self,
+        params: GenerationParams,
+        image_name: str,
+        encode_size: tuple[int, int] | None,
+    ) -> GenerationResult:
+        # Refresh so newly installed FaceID nodes/models are picked up without restarting Local Studio.
+        self._object_info = None
+        object_info = await self._fetch_object_info()
+        checkpoint = params.model or self._default_checkpoint()
+        plan = plan_face_preserve(
+            object_info,
+            checkpoint=checkpoint,
+            denoise=params.denoise,
+            keep_face=params.keep_face,
+        )
+        plain = self._build_img2img_workflow(params, image_name, encode_size=encode_size)
+        if not plan.available:
+            result = await self._run_workflow(plain, params)
+            result.metadata["face_preserve"] = "off" if not params.keep_face else "unavailable"
+            result.metadata["face_preserve_detail"] = plan.reason
+            return result
+
+        workflow = self._build_img2img_workflow(
+            params,
+            image_name,
+            encode_size=encode_size,
+            faceid=plan,
+        )
+        try:
+            result = await self._run_workflow(workflow, params)
+            result.metadata["face_preserve"] = "faceid"
+            result.metadata["face_preserve_preset"] = plan.preset
+            result.metadata["face_preserve_denoise"] = plan.denoise
+            return result
+        except Exception as exc:
+            progress_state.update(
+                max(progress_state.percent, 5),
+                "Face preservation unavailable, using standard img2img",
+            )
+            result = await self._run_workflow(plain, params)
+            result.metadata["face_preserve"] = "fallback"
+            result.metadata["face_preserve_detail"] = str(exc)
+            return result
+
     def _build_img2img_workflow(
         self,
         params: GenerationParams,
         image_name: str,
         encode_size: tuple[int, int] | None = None,
+        faceid: FacePreservePlan | None = None,
     ) -> dict[str, Any]:
         seed = self._resolve_seed(params)
         model = params.model or self._default_checkpoint()
@@ -215,6 +263,35 @@ class ComfyUIBackend(BaseBackend):
             "class_type": "VAEEncode",
             "inputs": {"pixels": pixel_source, "vae": ["4", 2]},
         }
+        sampler_model: list[str | int] = ["4", 0]
+        denoise = params.denoise
+        if faceid is not None and faceid.available:
+            workflow["20"] = {
+                "class_type": "IPAdapterUnifiedLoaderFaceID",
+                "inputs": {
+                    "model": ["4", 0],
+                    "preset": faceid.preset or "FACEID PLUS V2",
+                    "lora_strength": faceid.lora_strength,
+                    "provider": faceid.provider,
+                },
+            }
+            workflow["21"] = {
+                "class_type": "IPAdapterFaceID",
+                "inputs": {
+                    "model": ["20", 0],
+                    "ipadapter": ["20", 1],
+                    "image": pixel_source,
+                    "weight": faceid.weight,
+                    "weight_faceidv2": faceid.weight_faceidv2,
+                    "weight_type": "linear",
+                    "combine_embeds": "concat",
+                    "start_at": 0.0,
+                    "end_at": 1.0,
+                    "embeds_scaling": "V only",
+                },
+            }
+            sampler_model = ["21", 0]
+            denoise = faceid.denoise if faceid.denoise is not None else params.denoise
         workflow.update(
             {
             "3": {
@@ -225,8 +302,8 @@ class ComfyUIBackend(BaseBackend):
                     "cfg": params.cfg_scale,
                     "sampler_name": params.sampler or "euler",
                     "scheduler": params.scheduler or "normal",
-                    "denoise": params.denoise,
-                    "model": ["4", 0],
+                    "denoise": denoise,
+                    "model": sampler_model,
                     "positive": ["6", 0],
                     "negative": ["7", 0],
                     "latent_image": ["11", 0],
@@ -378,7 +455,9 @@ class ComfyUIBackend(BaseBackend):
                 f"{self.base_url}/prompt",
                 json={"prompt": workflow, "client_id": client_id},
             )
-            prompt_resp.raise_for_status()
+            if prompt_resp.status_code >= 400:
+                detail = prompt_resp.text.strip() or prompt_resp.reason_phrase
+                raise RuntimeError(f"ComfyUI rejected the workflow: {detail}")
             prompt_id = prompt_resp.json()["prompt_id"]
 
         progress_state.update(2, f"Queued in ComfyUI ({prompt_id[:8]}...)")
@@ -453,11 +532,29 @@ class ComfyUIBackend(BaseBackend):
                         history = history_resp.json()
                         if prompt_id in history:
                             done.set()
-                            return self._extract_outputs(history[prompt_id])
+                            entry = history[prompt_id]
+                            error = self._history_error(entry)
+                            if error:
+                                raise RuntimeError(error)
+                            return self._extract_outputs(entry)
             raise TimeoutError("ComfyUI generation timed out")
         finally:
             done.set()
             listener.cancel()
+
+    @staticmethod
+    def _history_error(history_entry: dict[str, Any]) -> str | None:
+        status = history_entry.get("status") or {}
+        if status.get("status_str") != "error":
+            return None
+        messages = status.get("messages") or []
+        for item in messages:
+            if isinstance(item, (list, tuple)) and item and item[0] == "execution_error":
+                payload = item[1] if len(item) > 1 and isinstance(item[1], dict) else {}
+                detail = payload.get("exception_message") or payload.get("exception_type")
+                if detail:
+                    return f"ComfyUI execution failed: {detail}"
+        return "ComfyUI execution failed"
 
     def _extract_outputs(self, history_entry: dict[str, Any]) -> dict[str, list[str]]:
         images: list[str] = []
