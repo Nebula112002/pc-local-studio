@@ -256,6 +256,17 @@
             <input type="hidden" id="qualityPreset" data-active="" />
           </div>
 
+          <div class="img2img-controls" id="img2imgControls" hidden>
+            <label class="field">
+              <span>Outfit <small>optional</small></span>
+              <input id="outfitInput" type="text" placeholder="Yellow raincoat, jeans, sneakers…" />
+            </label>
+            <label class="field">
+              <span>Action <small>optional</small></span>
+              <input id="actionInput" type="text" placeholder="Walking under an umbrella…" />
+            </label>
+          </div>
+
           <label class="field">
             <span>Scene <small>optional</small></span>
             <input id="sceneInput" type="text" placeholder="Beach at sunset, rooftop cityscape…" />
@@ -266,6 +277,7 @@
             <span>Prompt</span>
             <textarea id="prompt" rows="4" placeholder="Describe what you want to generate…"></textarea>
           </label>
+          <p class="hint" id="promptComposeHint" hidden>Outfit, action, scene, and the prompt box are combined for Image → Image. Leave any of them blank to skip it.</p>
 
           <details class="inline-details">
             <summary>Negative prompt</summary>
