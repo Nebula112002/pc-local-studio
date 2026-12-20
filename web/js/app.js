@@ -41,6 +41,9 @@ const els = {
   keepFace: $("keepFace"),
   keepFaceField: $("keepFaceField"),
   keepFaceHint: $("keepFaceHint"),
+  nsfwToggle: $("nsfwToggle"),
+  nsfwField: $("nsfwField"),
+  nsfwHint: $("nsfwHint"),
   img2imgControls: $("img2imgControls"),
   outfitInput: $("outfitInput"),
   actionInput: $("actionInput"),
@@ -152,6 +155,7 @@ function readSidebarSettings() {
     motion_bucket_id: Number(els.motionBucket.value) || 127,
     similarity: Number(els.similarity.value) || 45,
     keep_face: !!els.keepFace?.checked,
+    nsfw: !!els.nsfwToggle?.checked,
   };
 }
 
@@ -191,6 +195,10 @@ function writeSidebarSettings(settings) {
   if ("keep_face" in settings && els.keepFace) {
     els.keepFace.checked = !!settings.keep_face;
     updateKeepFaceHint();
+  }
+  if ("nsfw" in settings && els.nsfwToggle) {
+    els.nsfwToggle.checked = !!settings.nsfw;
+    updateNsfwHint();
   }
   syncSizeChips();
 }
@@ -285,10 +293,12 @@ async function restoreAppliedSettings() {
       els.modelSelect.value = "";
     }
     applyZImageSamplingSettings();
+    updateNsfwHint();
     state.applied = readSidebarSettings();
     persistAppliedLocal(state.applied);
   } else {
     applyZImageSamplingSettings();
+    updateNsfwHint();
     state.applied = readSidebarSettings();
   }
   updateApplyDirty();
@@ -402,6 +412,34 @@ function updateKeepFaceHint() {
     || `Keep face is unavailable for this ${archLabel} checkpoint. Generation still runs with plain img2img.`;
 }
 
+function updateNsfwHint() {
+  if (!els.nsfwHint) return;
+  const isVideo = state.mode === "txt2video" || state.mode === "img2video";
+  if (els.nsfwField) els.nsfwField.hidden = isVideo;
+  els.nsfwHint.hidden = isVideo;
+  if (isVideo) {
+    els.nsfwHint.textContent = "";
+    return;
+  }
+  const zImage = isZImageSelected();
+  if (els.nsfwToggle) els.nsfwToggle.disabled = !zImage;
+  if (!zImage) {
+    els.nsfwHint.textContent = "NSFW LoRA applies only to Z-Image. This model generates without it.";
+    return;
+  }
+  if (!els.nsfwToggle?.checked) {
+    els.nsfwHint.textContent = "Off: the Z-Image NSFW LoRA is not applied.";
+    return;
+  }
+  if (state.backend && !state.backend.nsfw_lora_available) {
+    els.nsfwHint.textContent = state.backend.nsfw_lora_detail
+      || "NSFW is on, but NSFW_master_ZIT_000017532.safetensors was not found in the LoRA folder. Generation continues without that LoRA.";
+    return;
+  }
+  els.nsfwHint.textContent =
+    "On: NSFW_master_ZIT_000017532.safetensors loads at strength 0.8 for Z-Image txt2img and img2img.";
+}
+
 function composeImg2imgPrompt(prompt, outfit, scene, action) {
   const clean = (value) => String(value || "").trim().replace(/\s+/g, " ");
   const base = clean(prompt);
@@ -459,6 +497,7 @@ function setMode(mode) {
   if (els.img2imgControls) els.img2imgControls.hidden = mode !== "img2img";
   if (els.promptComposeHint) els.promptComposeHint.hidden = mode !== "img2img";
   updateKeepFaceHint();
+  updateNsfwHint();
   updateSimilarityLabel();
   els.videoSection.hidden = !isVideo;
   els.videoModelField.classList.toggle("hidden", !isVideo);
@@ -533,6 +572,7 @@ function getPayload() {
     denoise: similarityToDenoise(Number(gen.similarity)),
     init_image: state.sourceImageB64,
     keep_face: state.mode === "img2img" ? !!els.keepFace?.checked : false,
+    nsfw: !!gen.nsfw,
     frames: Number(gen.frames),
     fps: Number(gen.fps),
     video_model: gen.video_model || null,
@@ -824,6 +864,7 @@ async function refreshBackend() {
     applyZImageSamplingSettings();
     applyCapabilityHints();
     updateKeepFaceHint();
+    updateNsfwHint();
     updateSimilarityLabel();
   } catch {
     setStatus(false, "Studio offline");
@@ -833,6 +874,7 @@ async function refreshBackend() {
 els.modelSelect?.addEventListener("change", () => {
   applyZImageSamplingSettings();
   updateKeepFaceHint();
+  updateNsfwHint();
   updateSimilarityLabel();
   updateApplyDirty();
 });
@@ -1022,9 +1064,13 @@ async function generateOnce() {
       filenames: result.metadata?.files || [],
     });
     const faceStatus = result.metadata?.face_preserve;
+    const nsfwStatus = result.metadata?.nsfw_lora;
     if (faceStatus === "fallback" || faceStatus === "unavailable") {
       Toast.warn(result.metadata?.face_preserve_detail
         || "Generated with plain img2img. Keep face was unavailable for this checkpoint.");
+    } else if (nsfwStatus === "missing" || nsfwStatus === "inactive") {
+      Toast.warn(result.metadata?.nsfw_lora_detail
+        || "Generated without the Z-Image NSFW LoRA.");
     } else {
       Toast.success(`${result.videos?.length ? "Video" : "Image"} generated`);
     }
@@ -1188,6 +1234,10 @@ function bindEvents() {
   els.keepFace?.addEventListener("change", () => {
     updateKeepFaceHint();
     updateSimilarityLabel();
+    updateApplyDirty();
+  });
+  els.nsfwToggle?.addEventListener("change", () => {
+    updateNsfwHint();
     updateApplyDirty();
   });
   els.motionBucket.addEventListener("input", () => {

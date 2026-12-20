@@ -76,6 +76,10 @@ Image → Image similarity still maps to denoise for Z-Image. **Keep face / Face
 
 The SD 1.5 checkpoints `realisticVisionV60B1_v60B1VAE.safetensors` and `cyberrealistic_final.safetensors` are hidden from the image model list. The files are not deleted. SDXL checkpoints `epicrealismXL_pureFix.safetensors` and `juggernautXL_ragnarokBy.safetensors` stay selectable so Keep face still has a model.
 
+### NSFW LoRA (Z-Image)
+
+The **NSFW** toggle is off by default. When it is on and the selected image model is Z-Image, Local Studio loads `NSFW_master_ZIT_000017532.safetensors` with `LoraLoaderModelOnly` at strength `0.8` for txt2img and img2img, including when Keep face is on. Put that file in ComfyUI `models/loras`, or in Stability Matrix `Data/Models/Lora` if that folder is visible to ComfyUI. When the toggle is off, the LoRA is not applied. Neither position filters or tones down the prompt or the result. If the file is missing, the status names it and generation continues without the LoRA. If the selected model is not Z-Image, the toggle stays inactive and generation is unchanged.
+
 ### Video setup (Stability Matrix)
 
 1. Launch **ComfyUI** (not Forge) for video modes

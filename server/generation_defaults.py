@@ -29,6 +29,7 @@ class GenerationDefaults(BaseModel):
     motion_bucket_id: int = 127
     similarity: int = 45
     keep_face: bool = True
+    nsfw: bool = False
 
 
 def load_generation_defaults() -> GenerationDefaults:

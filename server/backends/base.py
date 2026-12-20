@@ -27,6 +27,8 @@ class GenerationParams:
     init_image: str | None = None
     # img2img: keep the source person's face while the prompt changes the rest
     keep_face: bool = True
+    # When true and the image model is Z-Image, apply the Z-Image NSFW LoRA.
+    nsfw: bool = False
     frames: int = 25
     fps: int = 8
     video_model: str | None = None
@@ -56,6 +58,9 @@ class BackendInfo:
     default_model: str | None = None
     model_arch: dict[str, str] = field(default_factory=dict)
     face_preserve_by_arch: dict[str, dict[str, Any]] = field(default_factory=dict)
+    nsfw_lora_available: bool = False
+    nsfw_lora_detail: str = ""
+    nsfw_lora_name: str | None = None
 
 
 class BaseBackend(ABC):
