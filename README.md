@@ -41,10 +41,10 @@ The UI auto-detects which backend is running. Use **Settings** to force a specif
 
 | Mode | Backend | What it does |
 |------|---------|--------------|
-| **Text → Image** | ComfyUI or Forge | Standard prompt-to-image |
+| **Text → Image** | ComfyUI or Forge | Standard prompt-to-image. ComfyUI lists Z-Image Turbo diffusion models plus SDXL checkpoints |
 | **Image → Image** | ComfyUI or Forge | Upload a source image; use **Similarity** to control how much stays the same |
-| **Text → Video** | ComfyUI + SVD | Generates a still frame from your prompt, then animates it |
-| **Image → Video** | ComfyUI + SVD | Animates your uploaded image into a short clip |
+| **Text → Video** | ComfyUI + Wan 2.2 (or SVD) | Generates a clip from your prompt with Wan 2.2 T2V |
+| **Image → Video** | ComfyUI + Wan 2.2 (or SVD) | Animates your uploaded image with Wan 2.2 I2V |
 
 ### Similarity slider (image modes)
 
@@ -52,7 +52,7 @@ Higher similarity = output stays closer to your source image. Lower = more creat
 
 ### Keep face (image → image)
 
-**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the checkpoint family (SD 1.5 or SDXL) and, when FaceID cannot run, lists the files that family needs.
+**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the model family (SD 1.5, SDXL, or Z-Image Turbo) and, when FaceID cannot run, lists the files that family needs. FaceID cannot run on Z-Image Turbo.
 
 When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. FaceID reads the original upload (not the downscaled VAE copy), uses a stronger Plus V2 weight, then runs a low-denoise detail pass. Turn Keep face off to use the old Similarity-only behavior for small edits.
 
@@ -62,13 +62,33 @@ Image → Image has optional **Outfit**, **Action**, and **Scene** fields. They 
 
 `action, wearing outfit, scene, prompt`
 
-Leave any field blank to skip it. The prompt box still works on its own.
+Leave any field blank to skip it. The prompt box still works on its own. These fields are composed for Z-Image Turbo img2img as well as SDXL.
+
+### Z-Image Turbo
+
+Z-Image Turbo is a diffusion model, not an SDXL checkpoint. Local Studio loads it with ComfyUI `UNETLoader`, the Qwen3 4B text encoder `qwen_3_4b.safetensors` through `CLIPLoader` type `lumina2`, and the Flux/Z-Image VAE `ae.safetensors`. The official graph also uses `ModelSamplingAuraFlow` shift 3, `EmptySD3LatentImage`, and `ConditioningZeroOut` for the unused negative conditioning.
+
+When a Z-Image Turbo model is selected, Local Studio uses 8 steps (9 if you set 9), CFG 1, sampler `res_multistep`, and scheduler `simple`. SDXL defaults such as 30 steps and CFG 4 are not applied to Z-Image.
+
+The default image model is `zImageTurboNSFW_71FP8.safetensors` when that file is visible to ComfyUI. If it is missing, Local Studio picks another Z-Image Turbo diffusion model, then the previous SDXL default.
+
+Image → Image similarity still maps to denoise for Z-Image. **Keep face / FaceID stays available for SDXL checkpoints.** FaceID cannot run on Z-Image Turbo; the Keep face status says so and generation falls back to plain img2img.
+
+The SD 1.5 checkpoints `realisticVisionV60B1_v60B1VAE.safetensors` and `cyberrealistic_final.safetensors` are hidden from the image model list. The files are not deleted. SDXL checkpoints `epicrealismXL_pureFix.safetensors` and `juggernautXL_ragnarokBy.safetensors` stay selectable so Keep face still has a model.
 
 ### Video setup (Stability Matrix)
 
 1. Launch **ComfyUI** (not Forge) for video modes
-2. Download an **SVD** model (e.g. `svd_xt` or `svd_xt_1_1`) in Stability Matrix
-3. In Local Studio Settings, set backend to **ComfyUI** (or auto-detect)
+2. Install the Wan 2.2 14B files already used on this PC:
+   - `wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors` and `wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors` in `diffusion_models`
+   - `wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors` and `wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors` in `diffusion_models`
+   - `wan_2.1_vae.safetensors` in `vae` (Wan 2.2 14B uses the 2.1 VAE)
+   - `umt5_xxl_fp8_e4m3fn_scaled.safetensors` in `text_encoders`
+   - Optional LightX2V 4-step LoRAs in `loras` (used automatically when both high- and low-noise files are present)
+3. CLIP vision is not required for Wan 2.2 14B. SVD still works if an SVD checkpoint such as `svd_xt` is installed.
+4. In Local Studio Settings, set backend to **ComfyUI** (or auto-detect)
+
+On a 12 GB GPU the Wan workflow keeps the text encoder on CPU, uses the 4-step LoRAs when they are installed, and caps size near 832×480.
 
 ## Features
 
@@ -82,7 +102,7 @@ Leave any field blank to skip it. The prompt box still works on its own.
 - **Local AI prompt assistant** — enhance prompts, generate scene ideas, and write negative prompts via **Ollama** or any OpenAI-compatible local API (no cloud, no filtering)
 - **Quality presets** — one-click photorealistic, cinematic, portrait, fashion, anime, and artistic settings
 - **Generation history** — every run is logged with prompt, seed, and settings; reuse any past generation in one click
-- **Video presets** — subtle, balanced, dynamic, and cinematic clip presets for SVD video
+- **Video presets** — subtle, balanced, dynamic, and cinematic clip presets for video
 - **Toast notifications** — clean feedback instead of popup alerts
 - **Keyboard shortcut** — `Ctrl+Enter` to generate
 - **Auto-save** — PNGs written to `G:\Generation\Local-Studio\output` on this PC (toggle in Settings; override with `LOCAL_STUDIO_OUTPUT_DIR`)
@@ -92,7 +112,7 @@ Leave any field blank to skip it. The prompt box still works on its own.
 
 - Python 3.10+
 - A local Stable Diffusion install (ComfyUI or A1111/Forge)
-- A checkpoint model in your backend's `models` folder
+- A checkpoint model, or a Z-Image Turbo diffusion model plus `qwen_3_4b.safetensors` and `ae.safetensors`
 
 ## Folder layout
 

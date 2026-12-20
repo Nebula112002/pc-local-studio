@@ -15,6 +15,33 @@ from server.face_preserve import FacePreservePlan, plan_face_preserve
 from server.img2img_scale import img2img_encode_size
 from server.progress import progress_state
 from server.source_image import decode_image_b64, prepare_source_image_b64
+from server.wan_video import (
+    default_video_model,
+    has_svd_pipeline,
+    has_wan_i2v,
+    has_wan_t2v,
+    is_svd_checkpoint_name,
+    list_svd_checkpoints,
+    list_video_models,
+    list_wan_unets,
+    resolve_wan_bundle,
+    should_use_wan,
+    wan_dimensions,
+    wan_fps,
+    wan_length,
+    wan_sampler_settings,
+)
+from server.z_image import (
+    ZIMAGE_FACE_PRESERVE_REASON,
+    apply_z_image_sampling,
+    is_z_image_name,
+    list_image_models,
+    preferred_image_model,
+    resolve_z_image_clip_type,
+    resolve_z_image_text_encoder,
+    resolve_z_image_vae,
+    z_image_weight_dtype,
+)
 
 from .base import BackendInfo, BaseBackend, GenerationParams, GenerationResult
 
@@ -52,26 +79,27 @@ class ComfyUIBackend(BaseBackend):
         return any(token in lowered for token in ("svd", "wan", "ti2v", "i2v", "video2"))
 
     async def get_info(self) -> BackendInfo:
+        # Refresh so newly installed Wan/SVD files appear without restarting Local Studio.
+        self._object_info = None
         info = await self._fetch_object_info()
-        models = [
-            model
-            for model in self._list_from_object_info(info, "CheckpointLoaderSimple", "ckpt_name")
-            if not self._is_video_checkpoint_name(model)
-        ]
+        models = list_image_models(info)
         samplers = self._list_from_object_info(info, "KSampler", "sampler_name")
         schedulers = self._list_from_object_info(info, "KSampler", "scheduler")
         if not schedulers:
             schedulers = ["normal", "karras", "exponential", "sgm_uniform", "simple", "ddim_uniform"]
-        video_models = self._list_from_object_info(info, "ImageOnlyCheckpointLoader", "ckpt_name")
+        video_models = list_video_models(info)
 
         capabilities = ["txt2img", "img2img"]
-        if "SVD_img2vid_Conditioning" in info:
-            capabilities.extend(["img2video", "txt2video"])
+        if has_wan_i2v(info) or has_svd_pipeline(info) or list_wan_unets(info):
+            capabilities.append("img2video")
+        if has_wan_t2v(info) or has_wan_i2v(info) or has_svd_pipeline(info) or list_wan_unets(info):
+            capabilities.append("txt2video")
 
         default_model = self._preferred_checkpoint(models)
         face_plan = plan_face_preserve(info, checkpoint=default_model, keep_face=True)
         sdxl_plan = plan_face_preserve(info, checkpoint="sdxl.safetensors", keep_face=True)
         sd15_plan = plan_face_preserve(info, checkpoint="sd15.safetensors", keep_face=True)
+        zimage_plan = plan_face_preserve(info, checkpoint="z_image_turbo_bf16.safetensors", keep_face=True)
 
         return BackendInfo(
             name="ComfyUI",
@@ -89,6 +117,7 @@ class ComfyUIBackend(BaseBackend):
             face_preserve_by_arch={
                 "sdxl": {"available": sdxl_plan.available, "detail": sdxl_plan.reason},
                 "sd15": {"available": sd15_plan.available, "detail": sd15_plan.reason},
+                "zimage": {"available": zimage_plan.available, "detail": zimage_plan.reason or ZIMAGE_FACE_PRESERVE_REASON},
             },
         )
 
@@ -96,6 +125,7 @@ class ComfyUIBackend(BaseBackend):
         info = await self.get_info()
 
         if params.mode == "txt2img":
+            self._prepare_image_params(params)
             return await self._run_workflow(self._build_txt2img_workflow(params), params)
         if params.mode == "img2img":
             if not params.init_image:
@@ -105,31 +135,8 @@ class ComfyUIBackend(BaseBackend):
             encode_size = img2img_encode_size(raw, params.width, params.height)
             uploaded = await self._upload_image(prepared)
             return await self._generate_img2img(params, uploaded, encode_size)
-        if params.mode == "img2video":
-            if not params.init_image:
-                raise ValueError("Image-to-video requires a source image.")
-            if "img2video" not in info.capabilities:
-                raise RuntimeError(
-                    "Image-to-video needs ComfyUI with SVD nodes. "
-                    "Install an SVD checkpoint (e.g. svd_xt) via Stability Matrix."
-                )
-            prepared = prepare_source_image_b64(params.init_image)
-            uploaded = await self._upload_image(prepared)
-            return await self._run_workflow(self._build_svd_workflow(params, uploaded), params, expect_video=True)
-        if params.mode == "txt2video":
-            if "txt2video" not in info.capabilities:
-                raise RuntimeError(
-                    "Text-to-video needs ComfyUI with SVD. "
-                    "Install svd_xt via Stability Matrix, then use ComfyUI backend."
-                )
-            still = await self._run_workflow(self._build_txt2img_workflow(params), params)
-            if not still.images:
-                raise RuntimeError("Failed to generate starting frame for video.")
-            uploaded = await self._upload_image_ref(still.images[0])
-            video = await self._run_workflow(self._build_svd_workflow(params, uploaded), params, expect_video=True)
-            video.images = still.images[:1]
-            video.metadata["start_frame_seed"] = still.seeds[0] if still.seeds else params.seed
-            return video
+        if params.mode in ("img2video", "txt2video"):
+            return await self._generate_video(params)
 
         raise ValueError(f"Unsupported mode: {params.mode}")
 
@@ -140,8 +147,12 @@ class ComfyUIBackend(BaseBackend):
     @staticmethod
     def _sampler_seed(workflow: dict[str, Any]) -> int:
         for node in workflow.values():
-            if node.get("class_type") == "KSampler":
-                return int(node.get("inputs", {}).get("seed", 0))
+            class_type = node.get("class_type")
+            inputs = node.get("inputs", {})
+            if class_type == "KSampler":
+                return int(inputs.get("seed", 0))
+            if class_type == "KSamplerAdvanced":
+                return int(inputs.get("noise_seed", 0))
         return 0
 
     @staticmethod
@@ -166,9 +177,92 @@ class ComfyUIBackend(BaseBackend):
             if node_id in workflow:
                 workflow[node_id]["inputs"]["clip"] = [skip_node, 0]
 
-    def _build_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
+    def _resolved_image_model(self, params: GenerationParams) -> str:
+        return params.model or self._default_checkpoint()
+
+    def _prepare_image_params(self, params: GenerationParams) -> str:
+        model = self._resolved_image_model(params)
+        params.model = model
+        if is_z_image_name(model):
+            apply_z_image_sampling(params)
+        return model
+
+    def _z_image_support(self) -> tuple[str, str, str]:
+        info = self._object_info or {}
+        return (
+            resolve_z_image_text_encoder(info),
+            resolve_z_image_vae(info),
+            resolve_z_image_clip_type(info),
+        )
+
+    def _z_image_model_nodes(self, unet_name: str) -> tuple[dict[str, Any], list[str | int]]:
+        clip_name, vae_name, clip_type = self._z_image_support()
+        nodes: dict[str, Any] = {
+            "4": {
+                "class_type": "UNETLoader",
+                "inputs": {"unet_name": unet_name, "weight_dtype": z_image_weight_dtype(unet_name)},
+            },
+            "40": {
+                "class_type": "CLIPLoader",
+                "inputs": {"clip_name": clip_name, "type": clip_type, "device": "default"},
+            },
+            "41": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        }
+        model_ref: list[str | int] = ["4", 0]
+        if not self._object_info or "ModelSamplingAuraFlow" in self._object_info:
+            nodes["42"] = {
+                "class_type": "ModelSamplingAuraFlow",
+                "inputs": {"model": ["4", 0], "shift": 3.0},
+            }
+            model_ref = ["42", 0]
+        return nodes, model_ref
+
+    def _build_z_image_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
         seed = self._resolve_seed(params)
+        model = self._prepare_image_params(params)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        latent_node = "EmptySD3LatentImage"
+        if self._object_info and "EmptySD3LatentImage" not in self._object_info:
+            latent_node = "EmptyLatentImage"
+        workflow: dict[str, Any] = {
+            **sampling_model_nodes,
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": params.steps,
+                    "cfg": params.cfg_scale,
+                    "sampler_name": params.sampler or "res_multistep",
+                    "scheduler": params.scheduler or "simple",
+                    "denoise": 1.0,
+                    "model": model_ref,
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "latent_image": ["5", 0],
+                },
+            },
+            "5": {
+                "class_type": latent_node,
+                "inputs": {"width": params.width, "height": params.height, "batch_size": params.batch_size},
+            },
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": params.prompt, "clip": ["40", 0]}},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["41", 0]}},
+            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
+        }
+        if not self._object_info or "ConditioningZeroOut" in self._object_info:
+            workflow["7"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}}
+        else:
+            workflow["7"] = {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
+            }
+        return workflow
+
+    def _build_txt2img_workflow(self, params: GenerationParams) -> dict[str, Any]:
         model = params.model or self._default_checkpoint()
+        if is_z_image_name(model):
+            return self._build_z_image_txt2img_workflow(params)
+        seed = self._resolve_seed(params)
         workflow: dict[str, Any] = {
             "3": {
                 "class_type": "KSampler",
@@ -207,6 +301,8 @@ class ComfyUIBackend(BaseBackend):
         # Refresh so newly installed FaceID nodes/models are picked up without restarting Local Studio.
         self._object_info = None
         object_info = await self._fetch_object_info()
+        self._object_info = object_info
+        self._prepare_image_params(params)
         checkpoint = params.model or self._default_checkpoint()
         plan = plan_face_preserve(
             object_info,
@@ -251,6 +347,68 @@ class ComfyUIBackend(BaseBackend):
             result.metadata["face_preserve_detail"] = detail
             return result
 
+    def _build_z_image_img2img_workflow(
+        self,
+        params: GenerationParams,
+        image_name: str,
+        encode_size: tuple[int, int] | None = None,
+    ) -> dict[str, Any]:
+        seed = self._resolve_seed(params)
+        model = self._prepare_image_params(params)
+        sampling_model_nodes, model_ref = self._z_image_model_nodes(model)
+        pixel_source: list[str | int] = ["10", 0]
+        workflow: dict[str, Any] = {
+            **sampling_model_nodes,
+            "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        }
+        if encode_size is not None:
+            enc_w, enc_h = encode_size
+            workflow["15"] = {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": ["10", 0],
+                    "upscale_method": "lanczos",
+                    "width": enc_w,
+                    "height": enc_h,
+                    "crop": "disabled",
+                },
+            }
+            pixel_source = ["15", 0]
+        workflow["11"] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": pixel_source, "vae": ["41", 0]},
+        }
+        workflow.update(
+            {
+                "3": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "seed": seed,
+                        "steps": params.steps,
+                        "cfg": params.cfg_scale,
+                        "sampler_name": params.sampler or "res_multistep",
+                        "scheduler": params.scheduler or "simple",
+                        "denoise": params.denoise,
+                        "model": model_ref,
+                        "positive": ["6", 0],
+                        "negative": ["7", 0],
+                        "latent_image": ["11", 0],
+                    },
+                },
+                "6": {"class_type": "CLIPTextEncode", "inputs": {"text": params.prompt, "clip": ["40", 0]}},
+                "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["41", 0]}},
+                "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
+            }
+        )
+        if not self._object_info or "ConditioningZeroOut" in self._object_info:
+            workflow["7"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}}
+        else:
+            workflow["7"] = {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": params.negative_prompt, "clip": ["40", 0]},
+            }
+        return workflow
+
     def _build_img2img_workflow(
         self,
         params: GenerationParams,
@@ -258,8 +416,10 @@ class ComfyUIBackend(BaseBackend):
         encode_size: tuple[int, int] | None = None,
         faceid: FacePreservePlan | None = None,
     ) -> dict[str, Any]:
-        seed = self._resolve_seed(params)
         model = params.model or self._default_checkpoint()
+        if is_z_image_name(model):
+            return self._build_z_image_img2img_workflow(params, image_name, encode_size=encode_size)
+        seed = self._resolve_seed(params)
         pixel_source: list[str | int] = ["10", 0]
         workflow: dict[str, Any] = {
             "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
@@ -366,7 +526,13 @@ class ComfyUIBackend(BaseBackend):
 
     def _build_svd_workflow(self, params: GenerationParams, image_name: str) -> dict[str, Any]:
         seed = self._resolve_seed(params)
-        video_model = params.video_model or self._default_video_model()
+        svd_models = list_svd_checkpoints(self._object_info or {})
+        requested = params.video_model if params.video_model and is_svd_checkpoint_name(params.video_model) else None
+        video_model = requested or (svd_models[0] if svd_models else None)
+        if not video_model:
+            raise RuntimeError("No SVD checkpoint found. Install svd_xt in the checkpoints folder.")
+        if video_model not in svd_models and svd_models:
+            video_model = svd_models[0]
         # SVD works best at 1024x576; scale user request proportionally
         width = min(max(params.width, 256), 1024)
         height = min(max(params.height, 256), 576)
@@ -443,36 +609,257 @@ class ComfyUIBackend(BaseBackend):
         return workflow
 
     def _preferred_checkpoint(self, models: list[str]) -> str | None:
-        if not models:
-            return None
-        preferred = ("realisticvision", "juggernaut", "epicrealism", "realism")
-        for needle in preferred:
-            for model in models:
-                if needle in model.lower():
-                    return model
-        return models[0]
+        return preferred_image_model(models)
 
     def _default_checkpoint(self) -> str:
         if self._object_info:
-            models = [
-                model
-                for model in self._list_from_object_info(self._object_info, "CheckpointLoaderSimple", "ckpt_name")
-                if not self._is_video_checkpoint_name(model)
-            ]
-            chosen = self._preferred_checkpoint(models)
+            chosen = self._preferred_checkpoint(list_image_models(self._object_info))
             if chosen:
                 return chosen
         return "v1-5-pruned-emaonly.safetensors"
 
-    def _default_video_model(self) -> str:
+    def _default_video_model(self, mode: str = "img2video") -> str:
         if self._object_info:
-            models = self._list_from_object_info(self._object_info, "ImageOnlyCheckpointLoader", "ckpt_name")
+            picked = default_video_model(self._object_info, mode)
+            if picked:
+                return picked
+            models = list_svd_checkpoints(self._object_info)
             for preferred in ("svd_xt_1_1.safetensors", "svd_xt.safetensors", "svd.safetensors"):
                 if preferred in models:
                     return preferred
             if models:
                 return models[0]
-        raise RuntimeError("No SVD video model found. Download svd_xt via Stability Matrix.")
+        raise RuntimeError(
+            "No video model found. Install Wan 2.2 I2V/T2V files in diffusion_models, "
+            "or an SVD checkpoint such as svd_xt."
+        )
+
+    async def _generate_video(self, params: GenerationParams) -> GenerationResult:
+        self._object_info = None
+        object_info = await self._fetch_object_info()
+        info = await self.get_info()
+
+        if params.mode == "img2video" and not params.init_image:
+            raise ValueError("Image-to-video requires a source image.")
+        if params.mode not in info.capabilities:
+            raise RuntimeError(
+                "Video needs ComfyUI with Wan 2.2 models or an SVD checkpoint. "
+                "Install the Wan 2.2 files, or svd_xt if you want Stable Video Diffusion."
+            )
+
+        if should_use_wan(object_info, params.video_model, params.mode):
+            if params.mode == "img2video":
+                resolve_wan_bundle(object_info, mode="img2video", video_model=params.video_model)
+                prepared = prepare_source_image_b64(params.init_image or "")
+                uploaded = await self._upload_image(prepared)
+                workflow = self._build_wan_workflow(params, uploaded)
+            elif has_wan_t2v(object_info) or (
+                params.video_model and "t2v" in (params.video_model or "").lower()
+            ):
+                resolve_wan_bundle(object_info, mode="txt2video", video_model=params.video_model)
+                workflow = self._build_wan_workflow(params)
+            elif has_wan_i2v(object_info) or list_wan_unets(object_info):
+                still = await self._run_workflow(self._build_txt2img_workflow(params), params)
+                if not still.images:
+                    raise RuntimeError("Failed to generate starting frame for video.")
+                uploaded = await self._upload_image_ref(still.images[0])
+                i2v_params = GenerationParams(**{**params.__dict__, "mode": "img2video"})
+                workflow = self._build_wan_workflow(i2v_params, uploaded)
+                video = await self._run_workflow(workflow, params, expect_video=True)
+                video.images = still.images[:1]
+                video.metadata["start_frame_seed"] = still.seeds[0] if still.seeds else params.seed
+                video.metadata["video_backend"] = "wan"
+                return video
+            else:
+                workflow = self._build_wan_workflow(params)
+            result = await self._run_workflow(workflow, params, expect_video=True)
+            result.metadata["video_backend"] = "wan"
+            return result
+
+        if not has_svd_pipeline(object_info):
+            raise RuntimeError(
+                "No SVD checkpoint found. Install svd_xt, or use the Wan 2.2 video models."
+            )
+        if params.mode == "img2video":
+            prepared = prepare_source_image_b64(params.init_image or "")
+            uploaded = await self._upload_image(prepared)
+            result = await self._run_workflow(self._build_svd_workflow(params, uploaded), params, expect_video=True)
+            result.metadata["video_backend"] = "svd"
+            return result
+
+        still = await self._run_workflow(self._build_txt2img_workflow(params), params)
+        if not still.images:
+            raise RuntimeError("Failed to generate starting frame for video.")
+        uploaded = await self._upload_image_ref(still.images[0])
+        video = await self._run_workflow(self._build_svd_workflow(params, uploaded), params, expect_video=True)
+        video.images = still.images[:1]
+        video.metadata["start_frame_seed"] = still.seeds[0] if still.seeds else params.seed
+        video.metadata["video_backend"] = "svd"
+        return video
+
+    def _build_wan_workflow(self, params: GenerationParams, image_name: str | None = None) -> dict[str, Any]:
+        info = self._object_info or {}
+        bundle = resolve_wan_bundle(info, mode=params.mode, video_model=params.video_model)
+        seed = self._resolve_seed(params)
+        width, height = wan_dimensions(params.width, params.height)
+        length = wan_length(params.frames)
+        fps = wan_fps(params.fps)
+        sampler = wan_sampler_settings(bool(bundle["lightning"]))
+
+        workflow: dict[str, Any] = {
+            "1": {
+                "class_type": "UNETLoader",
+                "inputs": {"unet_name": bundle["high"], "weight_dtype": "default"},
+            },
+            "2": {
+                "class_type": "UNETLoader",
+                "inputs": {"unet_name": bundle["low"], "weight_dtype": "default"},
+            },
+            "3": {
+                "class_type": "CLIPLoader",
+                # Keep the UMT5 encoder on CPU so a 12 GB card can hold a 14B expert.
+                "inputs": {"clip_name": bundle["clip"], "type": "wan", "device": "cpu"},
+            },
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": bundle["vae"]}},
+            "5": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": params.prompt or "natural motion, cinematic lighting", "clip": ["3", 0]},
+            },
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {
+                    "text": params.negative_prompt or "low quality, blurry, static, jpeg artifacts",
+                    "clip": ["3", 0],
+                },
+            },
+        }
+
+        high_model: list[str | int] = ["1", 0]
+        low_model: list[str | int] = ["2", 0]
+        lora_node = "LoraLoaderModelOnly" if "LoraLoaderModelOnly" in info else "LoraLoader"
+        if bundle["high_lora"]:
+            lora_inputs: dict[str, Any] = {
+                "model": ["1", 0],
+                "lora_name": bundle["high_lora"],
+                "strength_model": 1.0,
+            }
+            if lora_node == "LoraLoader":
+                lora_inputs.update({"clip": ["3", 0], "strength_clip": 0.0})
+            workflow["7"] = {"class_type": lora_node, "inputs": lora_inputs}
+            high_model = ["7", 0]
+        if bundle["low_lora"]:
+            lora_inputs = {
+                "model": ["2", 0],
+                "lora_name": bundle["low_lora"],
+                "strength_model": 1.0,
+            }
+            if lora_node == "LoraLoader":
+                lora_inputs.update({"clip": ["3", 0], "strength_clip": 0.0})
+            workflow["8"] = {"class_type": lora_node, "inputs": lora_inputs}
+            low_model = ["8", 0]
+
+        workflow["9"] = {
+            "class_type": "ModelSamplingSD3",
+            "inputs": {"model": high_model, "shift": sampler["shift"]},
+        }
+        workflow["10"] = {
+            "class_type": "ModelSamplingSD3",
+            "inputs": {"model": low_model, "shift": sampler["shift"]},
+        }
+
+        if bundle["family"] == "i2v":
+            if not image_name:
+                raise ValueError("Image-to-video requires a source image.")
+            workflow["11"] = {"class_type": "LoadImage", "inputs": {"image": image_name}}
+            workflow["12"] = {
+                "class_type": "WanImageToVideo",
+                "inputs": {
+                    "positive": ["5", 0],
+                    "negative": ["6", 0],
+                    "vae": ["4", 0],
+                    "width": width,
+                    "height": height,
+                    "length": length,
+                    "batch_size": 1,
+                    "start_image": ["11", 0],
+                },
+            }
+            positive, negative, latent = ["12", 0], ["12", 1], ["12", 2]
+        else:
+            workflow["12"] = {
+                "class_type": "EmptyHunyuanLatentVideo",
+                "inputs": {"width": width, "height": height, "length": length, "batch_size": 1},
+            }
+            positive, negative, latent = ["5", 0], ["6", 0], ["12", 0]
+
+        workflow["13"] = {
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "add_noise": "enable",
+                "noise_seed": seed,
+                "steps": sampler["steps"],
+                "cfg": sampler["cfg"],
+                "sampler_name": sampler["sampler"],
+                "scheduler": sampler["scheduler"],
+                "positive": positive,
+                "negative": negative,
+                "latent_image": latent,
+                "start_at_step": 0,
+                "end_at_step": sampler["split"],
+                "return_with_leftover_noise": "enable",
+            },
+        }
+        workflow["14"] = {
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "add_noise": "disable",
+                "noise_seed": seed,
+                "steps": sampler["steps"],
+                "cfg": sampler["cfg"],
+                "sampler_name": sampler["sampler"],
+                "scheduler": sampler["scheduler"],
+                "positive": positive,
+                "negative": negative,
+                "latent_image": ["13", 0],
+                "start_at_step": sampler["split"],
+                "end_at_step": 10000,
+                "model": ["10", 0],
+                "return_with_leftover_noise": "disable",
+            },
+        }
+        workflow["13"]["inputs"]["model"] = ["9", 0]
+        workflow["15"] = {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["4", 0]}}
+        self._attach_video_output(workflow, fps, "15")
+        return workflow
+
+    def _attach_video_output(self, workflow: dict[str, Any], fps: int, image_node: str) -> None:
+        if self._object_info and "CreateVideo" in self._object_info:
+            workflow["16"] = {
+                "class_type": "CreateVideo",
+                "inputs": {"images": [image_node, 0], "fps": fps},
+            }
+            workflow["17"] = {
+                "class_type": "SaveVideo",
+                "inputs": {"filename_prefix": "local_studio", "video": ["16", 0], "format": "mp4", "codec": "h264"},
+            }
+        elif self._object_info and "VHS_VideoCombine" in self._object_info:
+            workflow["16"] = {
+                "class_type": "VHS_VideoCombine",
+                "inputs": {
+                    "images": [image_node, 0],
+                    "frame_rate": fps,
+                    "loop_count": 0,
+                    "filename_prefix": "local_studio",
+                    "format": "video/h264-mp4",
+                    "pingpong": False,
+                    "save_output": True,
+                },
+            }
+        else:
+            workflow["16"] = {
+                "class_type": "SaveImage",
+                "inputs": {"filename_prefix": "local_studio_frames", "images": [image_node, 0]},
+            }
 
     async def _upload_image(self, image_b64: str) -> str:
         raw = base64.b64decode(image_b64)
@@ -623,6 +1010,9 @@ class ComfyUIBackend(BaseBackend):
 
             for gif_info in node_output.get("gifs", []):
                 videos.append(self._media_url(gif_info))
+
+            for video_info in node_output.get("videos", []):
+                videos.append(self._media_url(video_info))
 
         return {"images": images, "videos": videos}
 

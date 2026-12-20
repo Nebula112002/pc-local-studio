@@ -133,7 +133,11 @@ def find_checkpoint_file(checkpoint: str) -> str | None:
 
 
 def detect_checkpoint_arch(checkpoint: str | None, *, file_path: str | None = None) -> str:
-    """Return ``sdxl`` or ``sd15``. Unknown names keep the previous SDXL default."""
+    """Return ``zimage``, ``sdxl``, or ``sd15``. Unknown names keep the previous SDXL default."""
+    from server.z_image import is_z_image_name
+
+    if is_z_image_name(checkpoint):
+        return "zimage"
     path_value = file_path
     if path_value is None and checkpoint:
         path_value = find_checkpoint_file(checkpoint)

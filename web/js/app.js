@@ -18,6 +18,8 @@ const state = {
   mode: "txt2img",
   sourceImageB64: null,
   applied: null,
+  zImageSamplingActive: false,
+  checkpointSampling: { steps: 28, cfg_scale: 7, sampler: "euler", scheduler: "normal" },
 };
 
 const els = {
@@ -156,7 +158,11 @@ function readSidebarSettings() {
 function writeSidebarSettings(settings) {
   if (!settings) return;
   if ("model" in settings) setSelectValue(els.modelSelect, settings.model || "");
-  if ("video_model" in settings) setSelectValue(els.videoModelSelect, settings.video_model || "");
+  if ("video_model" in settings) {
+    const requested = settings.video_model || "";
+    const allowed = [...(els.videoModelSelect?.options || [])].map((opt) => opt.value);
+    setSelectValue(els.videoModelSelect, !requested || allowed.includes(requested) ? requested : "");
+  }
   if (settings.sampler) setSelectValue(els.samplerSelect, settings.sampler);
   if (settings.scheduler) setSelectValue(els.schedulerSelect, settings.scheduler);
   if (settings.width) els.width.value = settings.width;
@@ -275,9 +281,14 @@ async function restoreAppliedSettings() {
   if (!saved) saved = loadAppliedLocal();
   if (saved) {
     writeSidebarSettings(saved);
+    if (els.modelSelect.value && state.backend?.models && !state.backend.models.includes(els.modelSelect.value)) {
+      els.modelSelect.value = "";
+    }
+    applyZImageSamplingSettings();
     state.applied = readSidebarSettings();
     persistAppliedLocal(state.applied);
   } else {
+    applyZImageSamplingSettings();
     state.applied = readSidebarSettings();
   }
   updateApplyDirty();
@@ -299,10 +310,53 @@ function selectedCheckpointArch() {
   const model = selectedCheckpointName();
   if (model && state.backend?.model_arch?.[model]) return state.backend.model_arch[model];
   const lowered = model.toLowerCase();
+  if (/(z[_-]?image|zimage)/.test(lowered)) return "zimage";
   if (/(sd15|sd[_-]?1[._-]?5|v1-5|realisticvision|realistic[_-]?vision)/.test(lowered) && !/xl/.test(lowered)) {
     return "sd15";
   }
   return "sdxl";
+}
+
+function isZImageSelected() {
+  return selectedCheckpointArch() === "zimage";
+}
+
+function currentSamplingSnapshot() {
+  return {
+    steps: Number(els.steps.value) || 28,
+    cfg_scale: Number(els.cfgScale.value) || 7,
+    sampler: els.samplerSelect?.value || "euler",
+    scheduler: els.schedulerSelect?.value || "normal",
+  };
+}
+
+function looksLikeZImageSampling(snapshot) {
+  const steps = Number(snapshot.steps);
+  return steps >= 8 && steps <= 9 && Number(snapshot.cfg_scale) === 1;
+}
+
+function applyZImageSamplingSettings() {
+  if (isZImageSelected()) {
+    if (!state.zImageSamplingActive) {
+      const current = currentSamplingSnapshot();
+      if (!looksLikeZImageSampling(current)) state.checkpointSampling = current;
+      state.zImageSamplingActive = true;
+    }
+    const steps = Number(els.steps.value) || 8;
+    if (steps < 8 || steps > 9) els.steps.value = 8;
+    els.cfgScale.value = 1;
+    setSelectValue(els.samplerSelect, "res_multistep");
+    setSelectValue(els.schedulerSelect, "simple");
+    return;
+  }
+  if (state.zImageSamplingActive) {
+    const saved = state.checkpointSampling || { steps: 28, cfg_scale: 7, sampler: "euler", scheduler: "normal" };
+    els.steps.value = saved.steps;
+    els.cfgScale.value = saved.cfg_scale;
+    setSelectValue(els.samplerSelect, saved.sampler);
+    setSelectValue(els.schedulerSelect, saved.scheduler);
+    state.zImageSamplingActive = false;
+  }
 }
 
 function facePreserveStatus() {
@@ -322,7 +376,8 @@ function updateKeepFaceHint() {
     return;
   }
   const status = facePreserveStatus();
-  const archLabel = selectedCheckpointArch() === "sd15" ? "SD 1.5" : "SDXL";
+  const arch = selectedCheckpointArch();
+  const archLabel = arch === "zimage" ? "Z-Image Turbo" : arch === "sd15" ? "SD 1.5" : "SDXL";
   const model = selectedCheckpointName();
   if (!els.keepFace?.checked) {
     els.keepFaceHint.textContent = "Off: img2img uses Similarity only, same as before.";
@@ -425,7 +480,7 @@ function applyCapabilityHints() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     const supported = caps.includes(tab.dataset.mode);
     tab.classList.toggle("disabled", !supported);
-    tab.title = supported ? "" : "Requires ComfyUI with SVD for video modes";
+    tab.title = supported ? "" : "Requires ComfyUI with Wan 2.2 or SVD for video modes";
   });
 }
 
@@ -497,7 +552,7 @@ function validateRequest() {
   }
   if ((state.mode === "txt2video" || state.mode === "img2video") && state.backend) {
     if (!state.backend.capabilities?.includes(state.mode)) {
-      Toast.error("Video modes need ComfyUI with an SVD model (e.g. svd_xt).");
+      Toast.error("Video modes need ComfyUI with Wan 2.2 or an SVD model.");
       return false;
     }
   }
@@ -751,10 +806,17 @@ async function refreshBackend() {
     if (els.videoModelSelect.querySelector("option")) {
       els.videoModelSelect.querySelector("option").textContent = "(auto)";
     }
+    if (els.videoModelSelect.value && !(info.video_models || []).includes(els.videoModelSelect.value)) {
+      els.videoModelSelect.value = "";
+    }
     fillSelect(els.samplerSelect, info.samplers, ["euler", "dpmpp_2m", "ddim"]);
     fillSelect(els.schedulerSelect, info.schedulers, ["normal", "karras"]);
     writeSidebarSettings(draft);
+    if (els.modelSelect.value && !(info.models || []).includes(els.modelSelect.value)) {
+      els.modelSelect.value = "";
+    }
     state.backend = info;
+    applyZImageSamplingSettings();
     applyCapabilityHints();
     updateKeepFaceHint();
     updateSimilarityLabel();
@@ -764,6 +826,7 @@ async function refreshBackend() {
 }
 
 els.modelSelect?.addEventListener("change", () => {
+  applyZImageSamplingSettings();
   updateKeepFaceHint();
   updateSimilarityLabel();
   updateApplyDirty();
@@ -1106,7 +1169,7 @@ function bindEvents() {
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       if (tab.classList.contains("disabled")) {
-        Toast.warn("This mode needs ComfyUI with an SVD video model.");
+        Toast.warn("This mode needs ComfyUI with Wan 2.2 or an SVD video model.");
         return;
       }
       setMode(tab.dataset.mode);

@@ -646,6 +646,8 @@ const QualityPresets = {
 
     }
 
+    if (typeof applyZImageSamplingSettings === "function") applyZImageSamplingSettings();
+
     if (typeof updateApplyDirty === "function") updateApplyDirty();
 
   },
