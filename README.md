@@ -52,9 +52,17 @@ Higher similarity = output stays closer to your source image. Lower = more creat
 
 ### Keep face (image → image)
 
-**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates.
+**Keep face** uses IP-Adapter FaceID so the source person stays the same while the prompt changes pose, clothing, scene, and weather. ComfyUI 0.49 does not ship FaceID nodes, so this needs a custom node pack and model files (see below). If those are missing, Local Studio falls back to the previous img2img path and still generates. The Keep face hint names the checkpoint family (SD 1.5 or SDXL) and, when FaceID cannot run, lists the files that family needs.
 
-When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. Turn Keep face off to use the old Similarity-only behavior for small edits.
+When Keep face is on and FaceID is available, denoise is at least `0.82` so the prompt can actually change the scene. FaceID reads the original upload (not the downscaled VAE copy), uses a stronger Plus V2 weight, then runs a low-denoise detail pass. Turn Keep face off to use the old Similarity-only behavior for small edits.
+
+### Outfit, scene, and action (image → image)
+
+Image → Image has optional **Outfit**, **Action**, and **Scene** fields. They are combined with the prompt box:
+
+`action, wearing outfit, scene, prompt`
+
+Leave any field blank to skip it. The prompt box still works on its own.
 
 ### Video setup (Stability Matrix)
 
@@ -120,6 +128,21 @@ Install on the PC, then restart ComfyUI:
 Downloads: [IP-Adapter FaceID](https://huggingface.co/h94/IP-Adapter-FaceID) and [CLIP-ViT-H](https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors) (rename the CLIP file as above). Keep the FaceID filenames exact so the Unified Loader can find them.
 
 If Plus V2 files are absent but `ip-adapter-faceid_sdxl.bin` and `ip-adapter-faceid_sdxl_lora.safetensors` are present, Local Studio uses base FaceID instead.
+
+### SD 1.5 checkpoints such as Realistic Vision
+
+`realisticVisionV60B1_v60B1VAE.safetensors` is **SD 1.5**, not SDXL. Keep face then needs the SD 1.5 FaceID files. SDXL FaceID files are not used for SD 1.5, and ComfyUI reports `IPAdapter model not found` if Local Studio asks FaceID to run without the matching files.
+
+These SD 1.5 files are **not** assumed to be installed:
+
+| File | Stability Matrix folder | Direct ComfyUI folder if sharing is off |
+|------|-------------------------|------------------------------------------|
+| `ip-adapter-faceid-plusv2_sd15.bin` | `Data/Models/IpAdapter` | `Data/Packages/ComfyUI/models/ipadapter` |
+| `ip-adapter-faceid-plusv2_sd15_lora.safetensors` | `Data/Models/Lora` | `Data/Packages/ComfyUI/models/loras` |
+| `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` | `Data/Models/ClipVision` | `Data/Packages/ComfyUI/models/clip_vision` |
+| InsightFace `buffalo_l` | not a shared Stability Matrix category | `Data/Packages/ComfyUI/models/insightface/models/buffalo_l` |
+
+Downloads: [IP-Adapter FaceID](https://huggingface.co/h94/IP-Adapter-FaceID). Until those SD 1.5 files are installed, Keep face stays on plain img2img for Realistic Vision and other SD 1.5 checkpoints.
 
 ## Stability Matrix tips
 

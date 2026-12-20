@@ -39,6 +39,10 @@ const els = {
   keepFace: $("keepFace"),
   keepFaceField: $("keepFaceField"),
   keepFaceHint: $("keepFaceHint"),
+  img2imgControls: $("img2imgControls"),
+  outfitInput: $("outfitInput"),
+  actionInput: $("actionInput"),
+  promptComposeHint: $("promptComposeHint"),
   videoSection: $("videoSection"),
   frames: $("frames"),
   fps: $("fps"),
@@ -287,31 +291,78 @@ function keepFaceActive() {
   return state.mode === "img2img" && !!els.keepFace?.checked;
 }
 
+function selectedCheckpointName() {
+  return els.modelSelect?.value || state.backend?.default_model || "";
+}
+
+function selectedCheckpointArch() {
+  const model = selectedCheckpointName();
+  if (model && state.backend?.model_arch?.[model]) return state.backend.model_arch[model];
+  const lowered = model.toLowerCase();
+  if (/(sd15|sd[_-]?1[._-]?5|v1-5|realisticvision|realistic[_-]?vision)/.test(lowered) && !/xl/.test(lowered)) {
+    return "sd15";
+  }
+  return "sdxl";
+}
+
+function facePreserveStatus() {
+  const arch = selectedCheckpointArch();
+  const byArch = state.backend?.face_preserve_by_arch?.[arch];
+  if (byArch) return byArch;
+  return {
+    available: !!state.backend?.face_preserve_available,
+    detail: state.backend?.face_preserve_detail || "",
+  };
+}
+
 function updateKeepFaceHint() {
   if (!els.keepFaceHint) return;
   if (state.mode !== "img2img") {
     els.keepFaceHint.textContent = "";
     return;
   }
-  const available = !!state.backend?.face_preserve_available;
+  const status = facePreserveStatus();
+  const archLabel = selectedCheckpointArch() === "sd15" ? "SD 1.5" : "SDXL";
+  const model = selectedCheckpointName();
   if (!els.keepFace?.checked) {
     els.keepFaceHint.textContent = "Off: img2img uses Similarity only, same as before.";
     return;
   }
-  if (available) {
+  if (!state.backend) {
     els.keepFaceHint.textContent =
-      "On: FaceID holds the person. Similarity still controls how much of the original scene stays, with enough change for pose, clothes, and weather.";
+      "Keep face needs ComfyUI. If FaceID files for this checkpoint are missing, generation still runs with plain img2img.";
     return;
   }
-  const detail = state.backend?.face_preserve_detail;
-  els.keepFaceHint.textContent = detail
-    || "FaceID is not installed in ComfyUI yet. Generation still runs with the current img2img path.";
+  if (status.available) {
+    els.keepFaceHint.textContent =
+      `On: FaceID holds the person (${archLabel}${model ? `, ${model}` : ""}). Similarity still controls how much of the original scene stays, with enough change for pose, clothes, and weather.`;
+    return;
+  }
+  els.keepFaceHint.textContent = status.detail
+    || `Keep face is unavailable for this ${archLabel} checkpoint. Generation still runs with plain img2img.`;
+}
+
+function composeImg2imgPrompt(prompt, outfit, scene, action) {
+  const clean = (value) => String(value || "").trim().replace(/\s+/g, " ");
+  const base = clean(prompt);
+  const extras = [];
+  const actionText = clean(action);
+  const outfitText = clean(outfit);
+  const sceneText = clean(scene);
+  const present = (needle) => needle && base.toLowerCase().includes(needle.toLowerCase());
+  if (actionText && !present(actionText)) extras.push(actionText);
+  if (outfitText && !present(outfitText)) {
+    const wearing = /^wearing\s/i.test(outfitText) ? outfitText : `wearing ${outfitText}`;
+    if (!present(wearing) && !present(outfitText)) extras.push(wearing);
+  }
+  if (sceneText && !present(sceneText)) extras.push(sceneText);
+  return [...extras, base].filter(Boolean).join(", ");
 }
 
 function updateSimilarityLabel() {
   const value = Number(els.similarity.value);
   let text = "moderate change";
-  if (keepFaceActive() && state.backend?.face_preserve_available) {
+  if (keepFaceActive() && facePreserveStatus().available) {
     if (value >= 75) text = "keep more of the original scene, face locked";
     else if (value >= 50) text = "change the scene, keep the face";
     else if (value >= 25) text = "rewrite pose and scene, keep the face";
@@ -345,6 +396,8 @@ function setMode(mode) {
   els.similaritySection.hidden = !needsSimilarity;
   if (els.keepFaceField) els.keepFaceField.hidden = mode !== "img2img";
   if (els.keepFaceHint) els.keepFaceHint.hidden = mode !== "img2img";
+  if (els.img2imgControls) els.img2imgControls.hidden = mode !== "img2img";
+  if (els.promptComposeHint) els.promptComposeHint.hidden = mode !== "img2img";
   updateKeepFaceHint();
   updateSimilarityLabel();
   els.videoSection.hidden = !isVideo;
@@ -380,6 +433,8 @@ function getPayload() {
   const profile = ProfileManager.getActive();
   let prompt = els.prompt.value.trim();
   const scene = document.getElementById("sceneInput")?.value?.trim() || "";
+  const outfit = state.mode === "img2img" ? (els.outfitInput?.value?.trim() || "") : "";
+  const action = state.mode === "img2img" ? (els.actionInput?.value?.trim() || "") : "";
   const gen = commitSidebarForGenerate();
 
   // If character is active and prompt doesn't already include appearance, merge
@@ -398,6 +453,9 @@ function getPayload() {
 
   return {
     prompt,
+    outfit,
+    scene: state.mode === "img2img" ? scene : "",
+    action,
     negative_prompt: els.negativePrompt.value.trim(),
     profile_id: ProfileManager.activeId || null,
     profile_name: ProfileManager.getActive()?.name || null,
@@ -424,8 +482,13 @@ function getPayload() {
 
 function validateRequest() {
   const payload = getPayload();
-  if (!payload.prompt && state.mode !== "img2video") {
-    Toast.warn("Enter a prompt first.");
+  const composed = state.mode === "img2img"
+    ? composeImg2imgPrompt(payload.prompt, payload.outfit, payload.scene, payload.action)
+    : payload.prompt;
+  if (!composed && state.mode !== "img2video") {
+    Toast.warn(state.mode === "img2img"
+      ? "Enter a prompt, or fill outfit, scene, or action."
+      : "Enter a prompt first.");
     return false;
   }
   if ((state.mode === "img2img" || state.mode === "img2video") && !payload.init_image) {
@@ -700,6 +763,12 @@ async function refreshBackend() {
   }
 }
 
+els.modelSelect?.addEventListener("change", () => {
+  updateKeepFaceHint();
+  updateSimilarityLabel();
+  updateApplyDirty();
+});
+
 function isAcceptedSourceFile(file) {
   if (!file) return false;
   const type = (file.type || "").toLowerCase();
@@ -873,17 +942,21 @@ async function generateOnce() {
     const payload = getPayload();
     const result = await API.post("/api/generate", payload);
     stopProgressPolling("Generation complete");
+    const shownPrompt = payload.mode === "img2img"
+      ? composeImg2imgPrompt(payload.prompt, payload.outfit, payload.scene, payload.action)
+      : payload.prompt;
     addMediaCard({
       images: result.images,
       videos: result.videos,
       seeds: result.seeds,
-      prompt: payload.prompt,
+      prompt: shownPrompt,
       mode: payload.mode,
       filenames: result.metadata?.files || [],
     });
     const faceStatus = result.metadata?.face_preserve;
     if (faceStatus === "fallback" || faceStatus === "unavailable") {
-      Toast.warn("Generated with standard img2img. Face preservation was unavailable.");
+      Toast.warn(result.metadata?.face_preserve_detail
+        || "Generated with plain img2img. Keep face was unavailable for this checkpoint.");
     } else {
       Toast.success(`${result.videos?.length ? "Video" : "Image"} generated`);
     }

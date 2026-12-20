@@ -352,6 +352,15 @@ code {
   font-size: 0.95rem;
   line-height: 1.45;
 }
+.img2img-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+.img2img-controls .field { margin-bottom: 0.65rem; }
+@media (max-width: 700px) {
+  .img2img-controls { grid-template-columns: 1fr; }
+}
 .assistant-bar {
   display: flex;
   gap: 0.35rem;

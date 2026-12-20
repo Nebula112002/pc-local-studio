@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import websockets
 
+from server.checkpoint_arch import detect_checkpoint_arch
 from server.face_preserve import FacePreservePlan, plan_face_preserve
 from server.img2img_scale import img2img_encode_size
 from server.progress import progress_state
@@ -67,7 +68,10 @@ class ComfyUIBackend(BaseBackend):
         if "SVD_img2vid_Conditioning" in info:
             capabilities.extend(["img2video", "txt2video"])
 
-        face_plan = plan_face_preserve(info, checkpoint=None, keep_face=True)
+        default_model = self._preferred_checkpoint(models)
+        face_plan = plan_face_preserve(info, checkpoint=default_model, keep_face=True)
+        sdxl_plan = plan_face_preserve(info, checkpoint="sdxl.safetensors", keep_face=True)
+        sd15_plan = plan_face_preserve(info, checkpoint="sd15.safetensors", keep_face=True)
 
         return BackendInfo(
             name="ComfyUI",
@@ -80,6 +84,12 @@ class ComfyUIBackend(BaseBackend):
             capabilities=capabilities,
             face_preserve_available=face_plan.available,
             face_preserve_detail=face_plan.reason,
+            default_model=default_model,
+            model_arch={model: detect_checkpoint_arch(model) for model in models},
+            face_preserve_by_arch={
+                "sdxl": {"available": sdxl_plan.available, "detail": sdxl_plan.reason},
+                "sd15": {"available": sd15_plan.available, "detail": sd15_plan.reason},
+            },
         )
 
     async def generate(self, params: GenerationParams) -> GenerationResult:
@@ -222,15 +232,23 @@ class ComfyUIBackend(BaseBackend):
             result.metadata["face_preserve"] = "faceid"
             result.metadata["face_preserve_preset"] = plan.preset
             result.metadata["face_preserve_denoise"] = plan.denoise
+            result.metadata["face_preserve_arch"] = "sdxl" if plan.is_sdxl else "sd15"
             return result
         except Exception as exc:
+            detail = str(exc)
+            if "IPAdapter model not found" in detail or "LoRA model not found" in detail:
+                arch = "SDXL" if plan.is_sdxl else "SD 1.5"
+                detail = (
+                    f"{detail}. ComfyUI looked for {arch} FaceID files for "
+                    f"{checkpoint or 'the selected checkpoint'}. Plain img2img ran instead."
+                )
             progress_state.update(
                 max(progress_state.percent, 5),
                 "Face preservation unavailable, using standard img2img",
             )
             result = await self._run_workflow(plain, params)
             result.metadata["face_preserve"] = "fallback"
-            result.metadata["face_preserve_detail"] = str(exc)
+            result.metadata["face_preserve_detail"] = detail
             return result
 
     def _build_img2img_workflow(
@@ -280,7 +298,9 @@ class ComfyUIBackend(BaseBackend):
                 "inputs": {
                     "model": ["20", 0],
                     "ipadapter": ["20", 1],
-                    "image": pixel_source,
+                    # Use the original upload so InsightFace sees the full-size face,
+                    # even when VAEEncode uses a downscaled copy.
+                    "image": ["10", 0],
                     "weight": faceid.weight,
                     "weight_faceidv2": faceid.weight_faceidv2,
                     "weight_type": "linear",
@@ -316,6 +336,31 @@ class ComfyUIBackend(BaseBackend):
             "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "local_studio", "images": ["8", 0]}},
             }
         )
+        if faceid is not None and faceid.available and faceid.detail_denoise:
+            workflow["30"] = {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["8", 0], "vae": ["4", 2]},
+            }
+            workflow["31"] = {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": params.steps,
+                    "cfg": params.cfg_scale,
+                    "sampler_name": params.sampler or "euler",
+                    "scheduler": params.scheduler or "normal",
+                    "denoise": faceid.detail_denoise,
+                    "model": sampler_model,
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "latent_image": ["30", 0],
+                },
+            }
+            workflow["32"] = {
+                "class_type": "VAEDecode",
+                "inputs": {"samples": ["31", 0], "vae": ["4", 2]},
+            }
+            workflow["9"]["inputs"]["images"] = ["32", 0]
         self._apply_clip_skip(workflow, params)
         return workflow
 
@@ -397,6 +442,16 @@ class ComfyUIBackend(BaseBackend):
 
         return workflow
 
+    def _preferred_checkpoint(self, models: list[str]) -> str | None:
+        if not models:
+            return None
+        preferred = ("realisticvision", "juggernaut", "epicrealism", "realism")
+        for needle in preferred:
+            for model in models:
+                if needle in model.lower():
+                    return model
+        return models[0]
+
     def _default_checkpoint(self) -> str:
         if self._object_info:
             models = [
@@ -404,13 +459,9 @@ class ComfyUIBackend(BaseBackend):
                 for model in self._list_from_object_info(self._object_info, "CheckpointLoaderSimple", "ckpt_name")
                 if not self._is_video_checkpoint_name(model)
             ]
-            if models:
-                preferred = ("realisticvision", "juggernaut", "epicrealism", "realism")
-                for needle in preferred:
-                    for model in models:
-                        if needle in model.lower():
-                            return model
-                return models[0]
+            chosen = self._preferred_checkpoint(models)
+            if chosen:
+                return chosen
         return "v1-5-pruned-emaonly.safetensors"
 
     def _default_video_model(self) -> str:

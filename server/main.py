@@ -50,6 +50,7 @@ from server.profiles import (
     update_profile,
 )
 from server.progress import progress_state
+from server.prompt_compose import compose_img2img_prompt
 from server.prompt_assistant import (
     DEFAULT_OLLAMA_MODEL,
     AssistantSettings,
@@ -101,7 +102,10 @@ class SettingsModel(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    prompt: str
+    prompt: str = ""
+    outfit: str = ""
+    scene: str = ""
+    action: str = ""
     negative_prompt: str = ""
     mode: Literal["txt2img", "img2img", "txt2video", "img2video"] = "txt2img"
     width: int = 1024
@@ -442,6 +446,9 @@ async def backend_info() -> dict[str, Any]:
             "capabilities": info.capabilities,
             "face_preserve_available": info.face_preserve_available,
             "face_preserve_detail": info.face_preserve_detail,
+            "default_model": info.default_model,
+            "model_arch": info.model_arch,
+            "face_preserve_by_arch": info.face_preserve_by_arch,
             "comfyui_status": comfyui["status"],
             "comfyui_message": comfyui["message"],
         }
@@ -465,9 +472,24 @@ async def prepare_source_image(body: ImageUpload) -> dict[str, str]:
     return {"image": prepared}
 
 
+def generation_params_from_request(request: GenerateRequest) -> GenerationParams:
+    data = request.model_dump(exclude={"profile_id", "profile_name", "outfit", "scene", "action"})
+    if request.mode == "img2img":
+        data["prompt"] = compose_img2img_prompt(
+            request.prompt,
+            outfit=request.outfit,
+            scene=request.scene,
+            action=request.action,
+        )
+    if request.mode != "img2video" and not str(data.get("prompt") or "").strip():
+        raise HTTPException(status_code=400, detail="Enter a prompt, or fill outfit, scene, or action.")
+    allowed = GenerationParams.__dataclass_fields__.keys()
+    return GenerationParams(**{key: data[key] for key in allowed if key in data})
+
+
 @app.post("/api/generate")
 async def generate_once(request: GenerateRequest) -> dict[str, Any]:
-    params = GenerationParams(**request.model_dump(exclude={"profile_id", "profile_name"}))
+    params = generation_params_from_request(request)
     params._history_meta = {"profile_id": request.profile_id, "profile_name": request.profile_name}  # type: ignore[attr-defined]
     try:
         result = await generate_with_backend(params)
@@ -485,9 +507,9 @@ async def generate_once(request: GenerateRequest) -> dict[str, Any]:
 async def generate_batch(request: BatchGenerateRequest) -> dict[str, Any]:
     if request.mode in ("txt2video", "img2video"):
         raise HTTPException(status_code=400, detail="Batch queue is not supported for video modes yet.")
-    base_params = GenerationParams(**request.model_dump(exclude={
-        "batch_count", "seed_mode", "prompt_variations", "use_variation_suffix"
-    }))
+    composed = generation_params_from_request(request)
+    base_params = composed
+    base_params._history_meta = {"profile_id": request.profile_id, "profile_name": request.profile_name}  # type: ignore[attr-defined]
     batch = BatchRequest(
         base_params=base_params,
         batch_count=request.batch_count,

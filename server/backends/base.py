@@ -53,6 +53,9 @@ class BackendInfo:
     capabilities: list[str] = field(default_factory=lambda: ["txt2img"])
     face_preserve_available: bool = False
     face_preserve_detail: str = ""
+    default_model: str | None = None
+    model_arch: dict[str, str] = field(default_factory=dict)
+    face_preserve_by_arch: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 class BaseBackend(ABC):
