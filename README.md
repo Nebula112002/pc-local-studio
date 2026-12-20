@@ -43,8 +43,8 @@ The UI auto-detects which backend is running. Use **Settings** to force a specif
 |------|---------|--------------|
 | **Text → Image** | ComfyUI or Forge | Standard prompt-to-image |
 | **Image → Image** | ComfyUI or Forge | Upload a source image; use **Similarity** to control how much stays the same |
-| **Text → Video** | ComfyUI + SVD | Generates a still frame from your prompt, then animates it |
-| **Image → Video** | ComfyUI + SVD | Animates your uploaded image into a short clip |
+| **Text → Video** | ComfyUI + Wan 2.2 (or SVD) | Generates a clip from your prompt with Wan 2.2 T2V |
+| **Image → Video** | ComfyUI + Wan 2.2 (or SVD) | Animates your uploaded image with Wan 2.2 I2V |
 
 ### Similarity slider (image modes)
 
@@ -59,8 +59,16 @@ When Keep face is on and FaceID is available, denoise is at least `0.82` so the 
 ### Video setup (Stability Matrix)
 
 1. Launch **ComfyUI** (not Forge) for video modes
-2. Download an **SVD** model (e.g. `svd_xt` or `svd_xt_1_1`) in Stability Matrix
-3. In Local Studio Settings, set backend to **ComfyUI** (or auto-detect)
+2. Install the Wan 2.2 14B files already used on this PC:
+   - `wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors` and `wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors` in `diffusion_models`
+   - `wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors` and `wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors` in `diffusion_models`
+   - `wan_2.1_vae.safetensors` in `vae` (Wan 2.2 14B uses the 2.1 VAE)
+   - `umt5_xxl_fp8_e4m3fn_scaled.safetensors` in `text_encoders`
+   - Optional LightX2V 4-step LoRAs in `loras` (used automatically when both high- and low-noise files are present)
+3. CLIP vision is not required for Wan 2.2 14B. SVD still works if an SVD checkpoint such as `svd_xt` is installed.
+4. In Local Studio Settings, set backend to **ComfyUI** (or auto-detect)
+
+On a 12 GB GPU the Wan workflow keeps the text encoder on CPU, uses the 4-step LoRAs when they are installed, and caps size near 832×480.
 
 ## Features
 
@@ -74,7 +82,7 @@ When Keep face is on and FaceID is available, denoise is at least `0.82` so the 
 - **Local AI prompt assistant** — enhance prompts, generate scene ideas, and write negative prompts via **Ollama** or any OpenAI-compatible local API (no cloud, no filtering)
 - **Quality presets** — one-click photorealistic, cinematic, portrait, fashion, anime, and artistic settings
 - **Generation history** — every run is logged with prompt, seed, and settings; reuse any past generation in one click
-- **Video presets** — subtle, balanced, dynamic, and cinematic clip presets for SVD video
+- **Video presets** — subtle, balanced, dynamic, and cinematic clip presets for video
 - **Toast notifications** — clean feedback instead of popup alerts
 - **Keyboard shortcut** — `Ctrl+Enter` to generate
 - **Auto-save** — PNGs written to `G:\Generation\Local-Studio\output` on this PC (toggle in Settings; override with `LOCAL_STUDIO_OUTPUT_DIR`)
